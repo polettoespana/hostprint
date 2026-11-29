@@ -28,7 +28,7 @@ import (
 // version is set at release by -ldflags "-X main.version=…" (GoReleaser). A source build of
 // a tagged module (go install …@v0.2.0) reports the module version instead; a plain go build
 // of a working tree keeps this value.
-var version = "0.2.0-dev"
+var version = "0.3.0-dev"
 
 // pseudoVersion matches Go's pseudo-versions (an untagged commit): …-yyyymmddhhmmss-abcdefabcdef[+dirty].
 var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}(\+dirty)?$`)
