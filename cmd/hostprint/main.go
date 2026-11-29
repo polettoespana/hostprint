@@ -1,0 +1,836 @@
+// Command hostprint finds what you changed on this machine compared to a fresh
+// install: files in /etc, apt packages, snapshots, diff and a timeline.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/polettoespana/hostprint/internal/collect/apt"
+	"github.com/polettoespana/hostprint/internal/collect/dconf"
+	"github.com/polettoespana/hostprint/internal/collect/etc"
+	"github.com/polettoespana/hostprint/internal/diff"
+	"github.com/polettoespana/hostprint/internal/dpkg"
+	"github.com/polettoespana/hostprint/internal/item"
+	"github.com/polettoespana/hostprint/internal/snapshot"
+)
+
+const version = "0.2.0-dev"
+
+const usage = `hostprint — what you changed on this machine compared to a fresh install
+
+Usage:
+  hostprint scan [--all] [--json] [--no-save] [--install-date YYYY-MM-DD[THH:MM]]
+  hostprint diff [A] [B] [--all] [--json]
+  hostprint since <YYYY-MM-DD|today|yesterday|Nd> [--json]
+  hostprint version
+
+scan   looks at /etc, apt packages and desktop settings (dconf), prints what you
+       changed after the install and saves a snapshot
+diff   compares two snapshots (default: the latest saved one with a fresh scan);
+       A and B are snapshot files or their names in the snapshot directory
+since  what you did since a date: packages installed/removed, /etc files changed,
+       desktop settings changed (dated only between two snapshots)
+`
+
+type exitError struct {
+	code int
+	msg  string
+}
+
+func (e exitError) Error() string { return e.msg }
+
+func main() {
+	err := run(os.Args[1:], os.Stdout)
+	if err == nil {
+		return
+	}
+	code := 2
+	var ee exitError
+	if errors.As(err, &ee) {
+		code = ee.code
+	}
+	fmt.Fprintln(os.Stderr, "hostprint:", err)
+	os.Exit(code)
+}
+
+func run(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		fmt.Fprint(out, usage)
+		return exitError{1, "no command given"}
+	}
+	switch args[0] {
+	case "scan":
+		return cmdScan(args[1:], out)
+	case "diff":
+		return cmdDiff(args[1:], out)
+	case "since":
+		return cmdSince(args[1:], out)
+	case "version", "--version":
+		fmt.Fprintln(out, "hostprint", version)
+		return nil
+	case "help", "-h", "--help":
+		fmt.Fprint(out, usage)
+		return nil
+	}
+	fmt.Fprint(out, usage)
+	return exitError{1, "unknown command " + args[0]}
+}
+
+// options shared by scan and diff (root and home are for tests only).
+type scanOpts struct {
+	root        string
+	home        string // the user's home inside root; default: the current user's
+	installDate string
+	dir         string
+}
+
+func (o scanOpts) userHome() string {
+	if o.home != "" {
+		return o.home
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func cmdScan(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	all := fs.Bool("all", false, "")
+	asJSON := fs.Bool("json", false, "")
+	noSave := fs.Bool("no-save", false, "")
+	o := scanOpts{root: "/"}
+	fs.StringVar(&o.installDate, "install-date", "", "")
+	fs.StringVar(&o.root, "root", "/", "") // undocumented: tests
+	fs.StringVar(&o.home, "home", "", "")  // undocumented: tests
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return exitError{1, "usage: hostprint scan [--all] [--json] [--no-save] [--install-date YYYY-MM-DD[THH:MM]]"}
+	}
+	dir, err := snapshot.Dir()
+	if err != nil {
+		return err
+	}
+	o.dir = dir
+	prevDconf, _ := snapshot.LatestWith(dir, dconf.Name)
+	s, err := scan(o)
+	if err != nil {
+		return err
+	}
+	failed := failedCollectors(s)
+	if !*noSave && failed == "" { // a failed scan would hide the real diff later
+		if err := snapshot.Save(dir, s); err != nil {
+			return fmt.Errorf("saving snapshot: %w", err)
+		}
+	}
+	if *asJSON {
+		if err := writeJSON(out, s); err != nil {
+			return err
+		}
+	} else {
+		printScan(out, s, *all, prevDconf == nil)
+	}
+	if failed != "" {
+		return exitError{2, failed + " (snapshot not saved)"}
+	}
+	return nil
+}
+
+func failedCollectors(s *snapshot.Snapshot) string {
+	var msgs []string
+	for _, n := range []string{etc.Name, apt.Name} {
+		if c := s.Collectors[n]; !c.Available {
+			msgs = append(msgs, fmt.Sprintf("the %s collector failed: %s", n, c.Error))
+		}
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// scan runs the collectors and builds a snapshot. The install boundary comes
+// from --install-date, else from the first saved snapshot (so it never moves),
+// else from the installer logs.
+func scan(o scanOpts) (*snapshot.Snapshot, error) {
+	b, err := boundary(o)
+	if err != nil {
+		return nil, err
+	}
+	host, _ := os.Hostname()
+	s := &snapshot.Snapshot{
+		Version: snapshot.Version, HostprintVersion: version, RulesVersion: etc.RulesVersion,
+		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion},
+		Host:          host, CreatedAt: time.Now().UTC(),
+		InstallBoundary: snapshot.Boundary{Time: b.Time.UTC(), Source: b.Source},
+		Collectors:      map[string]snapshot.Collector{},
+	}
+	res := etc.Collect(etc.Options{Root: o.root, Boundary: b})
+	s.Collectors[etc.Name] = snapshot.Collector{Available: res.Available, Error: res.Error}
+	s.Items = res.Items
+	ar := apt.Collect(apt.Options{Root: o.root, Boundary: b.Time, Frozen: frozenApt(o.dir)})
+	aptErr := ar.Error
+	if ar.Available && len(ar.Skipped) > 0 {
+		aptErr = "warning: skipped unreadable history files: " + strings.Join(ar.Skipped, "; ")
+	}
+	s.Collectors[apt.Name] = snapshot.Collector{Available: ar.Available, Error: aptErr}
+	s.Items = append(s.Items, ar.Items...)
+	dr := collectDconf(o, s.CreatedAt)
+	s.Collectors[dconf.Name] = snapshot.Collector{Available: dr.Available, Error: dr.Error}
+	s.Items = append(s.Items, dr.Items...)
+	if s.Items == nil {
+		s.Items = []item.Item{}
+	}
+	return s, nil
+}
+
+// collectDconf scans the desktop settings; the previous snapshot with dconf
+// dates what changed since then.
+func collectDconf(o scanOpts, now time.Time) dconf.Result {
+	opts := dconf.Options{Root: o.root, Home: o.userHome(), CurrentDesktop: os.Getenv("XDG_CURRENT_DESKTOP"), Now: now}
+	if o.dir != "" {
+		if prev, err := snapshot.LatestWith(o.dir, dconf.Name); err == nil && prev != nil {
+			opts.PreviousAt = prev.CreatedAt
+			opts.Previous = map[string]item.Item{}
+			for _, it := range prev.Items {
+				if it.Source == dconf.Name {
+					opts.Previous[it.ID] = it
+				}
+			}
+		}
+	}
+	return dconf.Collect(opts)
+}
+
+// frozenApt returns the apt items of the first snapshot: their classification
+// survives the rotation of apt's history.
+func frozenApt(dir string) map[string]item.Item {
+	if dir == "" {
+		return nil
+	}
+	first, err := snapshot.OldestWith(dir, apt.Name)
+	if err != nil || first == nil {
+		return nil
+	}
+	m := map[string]item.Item{}
+	for _, it := range first.Items {
+		if it.Source == apt.Name {
+			m[it.ID] = it
+		}
+	}
+	return m
+}
+
+func boundary(o scanOpts) (etc.Boundary, error) {
+	if o.installDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02T15:04", o.installDate, time.Local); err == nil {
+			return etc.Boundary{Time: t, Source: "flag"}, nil
+		}
+		t, err := time.ParseInLocation("2006-01-02", o.installDate, time.Local)
+		if err != nil {
+			return etc.Boundary{}, exitError{1, "--install-date must be YYYY-MM-DD or YYYY-MM-DDTHH:MM"}
+		}
+		return etc.Boundary{Time: t.Add(24*time.Hour - time.Nanosecond), Source: "flag-day"}, nil
+	}
+	if o.dir != "" {
+		first, err := snapshot.Oldest(o.dir)
+		if err != nil {
+			return etc.Boundary{}, err
+		}
+		if first != nil && !first.InstallBoundary.Time.IsZero() {
+			return etc.Boundary{Time: first.InstallBoundary.Time, Source: "snapshot"}, nil
+		}
+	}
+	return etc.FindBoundary(o.root)
+}
+
+func cmdDiff(args []string, out io.Writer) error {
+	var files []string
+	asJSON, all := false, false
+	o := scanOpts{root: "/"}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--json":
+			asJSON = true
+		case a == "--all":
+			all = true
+		case a == "--root" && i+1 < len(args): // tests
+			o.root = args[i+1]
+			i++
+		case a == "--home" && i+1 < len(args): // tests
+			o.home = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-"):
+			return exitError{1, "usage: hostprint diff [A] [B] [--all] [--json]"}
+		default:
+			files = append(files, a)
+		}
+	}
+	if len(files) > 2 {
+		return exitError{1, "usage: hostprint diff [A] [B] [--all] [--json]"}
+	}
+	dir, err := snapshot.Dir()
+	if err != nil {
+		return err
+	}
+	o.dir = dir
+	var a, b *snapshot.Snapshot
+	switch len(files) {
+	case 0:
+		if a, err = snapshot.Latest(dir); err != nil {
+			return err
+		}
+		if a == nil {
+			return exitError{1, "no saved snapshot: run `hostprint scan` first"}
+		}
+	default:
+		if a, err = loadArg(dir, files[0]); err != nil {
+			return err
+		}
+	}
+	if len(files) == 2 {
+		if b, err = loadArg(dir, files[1]); err != nil {
+			return err
+		}
+	} else if b, err = scan(o); err != nil {
+		return err
+	}
+	r := diff.Compare(a, b)
+	if asJSON {
+		return writeJSON(out, r)
+	}
+	hidden := 0
+	if !all {
+		r, hidden = hideNoise(r)
+	}
+	printDiff(out, a, b, r)
+	if hidden > 0 {
+		fmt.Fprintf(out, "\n(+ %d changes to app state, like window sizes or last folders, not listed — `hostprint diff --all` lists them)\n", hidden)
+	}
+	return nil
+}
+
+// noise: dconf keys written by apps while you use them (app state, private).
+func noise(it *item.Item) bool {
+	return it == nil || (it.Source == dconf.Name && it.Class == item.ClassGenerated &&
+		(it.Reason == dconf.ReasonAppState || it.Reason == dconf.ReasonPrivate))
+}
+
+// hideNoise drops changes where both sides are app state (an app that appears or
+// a window that moved); a key that becomes or stops being yours stays.
+func hideNoise(r diff.Result) (diff.Result, int) {
+	n := 0
+	keep := func(cs []diff.Change) []diff.Change {
+		out := []diff.Change{}
+		for _, c := range cs {
+			if noise(c.A) && noise(c.B) {
+				n++
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	r.Added, r.Removed, r.Changed = keep(r.Added), keep(r.Removed), keep(r.Changed)
+	return r, n
+}
+
+func loadArg(dir, arg string) (*snapshot.Snapshot, error) {
+	p := arg
+	if _, err := os.Stat(p); err != nil {
+		p = filepath.Join(dir, arg)
+		if !strings.HasSuffix(p, ".json") {
+			p += ".json"
+		}
+		if _, err := os.Stat(p); err != nil {
+			return nil, exitError{1, fmt.Sprintf("snapshot %q not found (neither a file nor a name in %s)", arg, dir)}
+		}
+	}
+	return snapshot.Load(p)
+}
+
+func writeJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// ---- text output ----
+
+func printScan(out io.Writer, s *snapshot.Snapshot, all, firstDconf bool) {
+	fmt.Fprintf(out, "hostprint scan — %s · install finished %s (%s)\n",
+		s.CreatedAt.Local().Format("2006-01-02 15:04"), s.InstallBoundary.Time.Local().Format("2006-01-02 15:04:05"),
+		boundaryLabel(s.InstallBoundary.Source))
+	bySource := map[string][]item.Item{}
+	for _, it := range s.Items {
+		bySource[it.Source] = append(bySource[it.Source], it)
+	}
+
+	fmt.Fprintln(out, "\n== Files in /etc ==")
+	if c := s.Collectors[etc.Name]; !c.Available {
+		fmt.Fprintf(out, "not available — %s\n", c.Error)
+	} else {
+		groups := byClass(bySource[etc.Name])
+		section(out, "Changed by you", groups[item.ClassChanged])
+		section(out, "Changed with a tool", groups[item.ClassTool])
+		section(out, "Not readable as this user (run with sudo later to check them)", groups[item.ClassUnknown])
+		generatedLine(out, "Generated by the system", groups[item.ClassGenerated], all, true)
+	}
+
+	fmt.Fprintln(out, "\n== Packages (apt) ==")
+	if c := s.Collectors[apt.Name]; !c.Available {
+		fmt.Fprintf(out, "not available — %s\n", c.Error)
+	} else {
+		if c.Error != "" {
+			fmt.Fprintln(out, c.Error)
+		}
+		var installed, removed []item.Item
+		groups := byClass(bySource[apt.Name])
+		for _, it := range groups[item.ClassChanged] {
+			if it.State == item.StateAbsent {
+				removed = append(removed, it)
+			} else {
+				installed = append(installed, it)
+			}
+		}
+		section(out, "Installed by you", installed)
+		section(out, "Removed by you (they came with the system)", removed)
+		section(out, "Removed, origin unknown (the apt history does not reach the install)", groups[item.ClassUnknown])
+		generatedLine(out, "From the install", groups[item.ClassGenerated], all, false)
+	}
+	fmt.Fprintln(out, "\n== Desktop settings (dconf) ==")
+	if c := s.Collectors[dconf.Name]; !c.Available {
+		fmt.Fprintf(out, "not available — %s\n", c.Error)
+	} else {
+		if c.Error != "" {
+			fmt.Fprintln(out, "Note: "+c.Error)
+		}
+		groups := byClass(bySource[dconf.Name])
+		section(out, "Changed by you", groups[item.ClassChanged])
+		section(out, "Changed by an extension or app", groups[item.ClassTool])
+		section(out, "Not readable", groups[item.ClassUnknown])
+		generatedLine(out, "Not changed by you", groups[item.ClassGenerated], all, true)
+		if firstDconf {
+			fmt.Fprintln(out, "\ndconf keeps no dates: from the next scan on, hostprint dates what changed between two scans.")
+		}
+	}
+
+	if s.InstallBoundary.Source == "flag-day" {
+		fmt.Fprintln(out, "\nNote: --install-date without a time counts the whole install day as \"the install\"; add THH:MM to be precise.")
+	}
+	if s.Path != "" {
+		fmt.Fprintf(out, "\nSnapshot saved: %s\n", s.Path)
+	}
+}
+
+func byClass(items []item.Item) map[string][]item.Item {
+	g := map[string][]item.Item{}
+	for _, it := range items {
+		g[it.Class] = append(g[it.Class], it)
+	}
+	return g
+}
+
+func generatedLine(out io.Writer, title string, gen []item.Item, all, reasons bool) {
+	if len(gen) == 0 {
+		return
+	}
+	if all {
+		section(out, title, gen)
+		return
+	}
+	detail := ""
+	if reasons {
+		byReason := map[string]int{}
+		for _, it := range gen {
+			byReason[it.Reason]++
+		}
+		keys := make([]string, 0, len(byReason))
+		for r := range byReason {
+			keys = append(keys, r)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if byReason[keys[i]] != byReason[keys[j]] {
+				return byReason[keys[i]] > byReason[keys[j]]
+			}
+			return keys[i] < keys[j]
+		})
+		parts := make([]string, len(keys))
+		for i, r := range keys {
+			parts[i] = fmt.Sprintf("%s %d", reasonLabel(r), byReason[r])
+		}
+		detail = " (" + strings.Join(parts, ", ") + ")"
+	}
+	fmt.Fprintf(out, "\n%s: %d%s — `hostprint scan --all` lists them\n", title, len(gen), detail)
+}
+
+// reasonLabel says a reason code in plain words (dconf's; /etc's are already words).
+func reasonLabel(r string) string {
+	switch r {
+	case dconf.ReasonAppState:
+		return "app state (window sizes, last folders…)"
+	case dconf.ReasonDefault:
+		return "set to the default"
+	case dconf.ReasonNoSchema:
+		return "left by removed apps"
+	case dconf.ReasonPrivate:
+		return "location, not stored"
+	case dconf.ReasonIgnored:
+		return "ignored by GNOME (invalid value)"
+	case dconf.ReasonFirstLogin:
+		return "set at first login"
+	}
+	return r
+}
+
+func section(out io.Writer, title string, items []item.Item) {
+	if len(items) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "\n%s (%d):\n", title, len(items))
+	for _, it := range items {
+		fmt.Fprintf(out, "  %s\n", line(it))
+	}
+}
+
+func line(it item.Item) string {
+	date := "          "
+	if !it.When.IsZero() {
+		date = it.When.Local().Format("2006-01-02")
+	}
+	var notes []string
+	if it.Kind == item.KindEtcConffile {
+		if p := it.Meta["package"]; p != "" {
+			notes = append(notes, "config of "+p)
+		} else {
+			notes = append(notes, "managed by "+it.Meta["manager"])
+		}
+	}
+	if it.Kind == apt.KindPackage {
+		if h := it.Meta["how"]; h != "" {
+			notes = append(notes, h)
+		}
+		if it.Meta["local_deb"] == "1" {
+			notes = append(notes, "from a local .deb: keep the file")
+		}
+		if n := it.Meta["note"]; n != "" {
+			notes = append(notes, n)
+		}
+	}
+	if it.Reason != "" && it.Kind != apt.KindPackage {
+		notes = append(notes, it.Reason)
+	}
+	if e := it.Meta["error"]; e != "" && it.State == item.StateUnreadable {
+		notes = append(notes, e)
+	}
+	warn := "  "
+	if it.Meta["secret"] != "" {
+		warn = "⚠ "
+		if it.Kind == dconf.Kind {
+			notes = append(notes, "may hold a secret: value not stored")
+		} else {
+			notes = append(notes, "may hold a secret: content not hashed")
+		}
+	}
+	if it.Kind == dconf.Kind {
+		if why := it.Meta["why"]; why != "" {
+			notes = append(notes, why)
+		}
+		if it.Meta["default_uncertain"] != "" {
+			notes = append(notes, "default uncertain: it depends on the desktop")
+		}
+		if it.Meta["localised"] != "" {
+			notes = append(notes, "the default depends on the language")
+		}
+		if a := it.Meta["after"]; a != "" && !it.When.IsZero() {
+			if t, err := time.Parse(time.RFC3339, a); err == nil {
+				date = t.Local().Format("2006-01-02") + "…" + it.When.Local().Format("01-02")
+			}
+		}
+		s := fmt.Sprintf("%s %s%s", date, warn, it.Path())
+		if v := it.Meta["value"]; v != "" {
+			s += " = " + v
+		}
+		if len(notes) > 0 {
+			s += "  (" + strings.Join(notes, "; ") + ")"
+		}
+		return s
+	}
+	s := fmt.Sprintf("%s %s%-10s %s", date, warn, it.State, it.Path())
+	if len(notes) > 0 {
+		s += "  (" + strings.Join(notes, "; ") + ")"
+	}
+	return s
+}
+
+func boundaryLabel(src string) string {
+	switch src {
+	case "installer-logs":
+		return "from /var/log/installer"
+	case "snapshot":
+		return "kept from the first snapshot"
+	case "flag", "flag-day":
+		return "from --install-date"
+	}
+	return src
+}
+
+func printDiff(out io.Writer, a, b *snapshot.Snapshot, r diff.Result) {
+	name := func(s *snapshot.Snapshot) string {
+		if s.Path != "" {
+			return filepath.Base(s.Path)
+		}
+		return "now (not saved)"
+	}
+	fmt.Fprintf(out, "hostprint diff — %s → %s\n", name(a), name(b))
+	newNote := func() {
+		if len(r.NewCollectors) > 0 {
+			fmt.Fprintf(out, "\nNote: %s did not exist in the older snapshot: its items are not compared (run `hostprint scan` to save a new baseline).\n", strings.Join(r.NewCollectors, ", "))
+		}
+	}
+	if r.Empty() {
+		fmt.Fprintln(out, "\nNo differences.")
+		newNote()
+		return
+	}
+	if r.RulesChanged {
+		fmt.Fprintln(out, "\nNote: hostprint's rules changed between the two snapshots: see \"Reclassified\".")
+	}
+	diffSection(out, "Added", r.Added, func(c diff.Change) string { return line(*c.B) })
+	diffSection(out, "Removed", r.Removed, func(c diff.Change) string { return line(*c.A) })
+	diffSection(out, "Changed", r.Changed, func(c diff.Change) string {
+		s := line(*c.B)
+		if c.A.State != c.B.State {
+			s += fmt.Sprintf("  [%s → %s]", c.A.State, c.B.State)
+		}
+		return s
+	})
+	diffSection(out, "Reclassified (class changed — by hostprint's rules or by what you did)", r.Reclassified, func(c diff.Change) string {
+		return fmt.Sprintf("%s  [%s → %s]", c.B.Path(), cls(*c.A), cls(*c.B))
+	})
+	var unknown []diff.Change
+	unknownBy := map[string]int{}
+	for _, c := range r.Unknown {
+		if strings.HasPrefix(c.ID, "dconf:") {
+			unknownBy[dconf.Name]++
+			continue
+		}
+		unknown = append(unknown, c)
+	}
+	diffSection(out, "Unknown (a collector was not available)", unknown, func(c diff.Change) string { return c.ID })
+	if n := unknownBy[dconf.Name]; n > 0 {
+		fmt.Fprintf(out, "\nDesktop settings not compared: dconf was not available in one of the two scans (%d keys).\n", n)
+	}
+	newNote()
+}
+
+func cls(it item.Item) string {
+	if it.Reason != "" {
+		return it.Class + "/" + it.Reason
+	}
+	return it.Class
+}
+
+func diffSection(out io.Writer, title string, cs []diff.Change, f func(diff.Change) string) {
+	if len(cs) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "\n%s (%d):\n", title, len(cs))
+	for _, c := range cs {
+		fmt.Fprintf(out, "  %s\n", f(c))
+	}
+}
+
+// ---- since ----
+
+// parseSince accepts YYYY-MM-DD, today, yesterday or <N>d (N×24 hours ago).
+func parseSince(arg string, now time.Time) (time.Time, error) {
+	day := func(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local) }
+	switch arg {
+	case "today":
+		return day(now), nil
+	case "yesterday":
+		return day(now).AddDate(0, 0, -1), nil
+	}
+	if n, ok := strings.CutSuffix(arg, "d"); ok {
+		var days int
+		if _, err := fmt.Sscanf(n, "%d", &days); err == nil && days >= 0 && days <= 36500 && fmt.Sprint(days) == n {
+			return now.Add(-time.Duration(days) * 24 * time.Hour), nil
+		}
+	}
+	t, err := time.ParseInLocation("2006-01-02", arg, time.Local)
+	if err != nil {
+		return time.Time{}, exitError{1, "since: the date must be YYYY-MM-DD, today, yesterday or <N>d (e.g. 7d)"}
+	}
+	return t, nil
+}
+
+type sinceEvent struct {
+	At          time.Time `json:"at"`
+	Source      string    `json:"source"`
+	Kind        string    `json:"kind"`
+	What        []string  `json:"what"`
+	How         string    `json:"how,omitempty"`
+	Command     string    `json:"command,omitempty"`
+	Count       int       `json:"count,omitempty"`
+	Interrupted bool      `json:"interrupted,omitempty"`
+	Installer   bool      `json:"installer,omitempty"`
+	After       time.Time `json:"after,omitempty"` // dconf: changed between After and At
+}
+
+func cmdSince(args []string, out io.Writer) error {
+	asJSON := false
+	o := scanOpts{root: "/"}
+	var dateArg string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--json":
+			asJSON = true
+		case a == "--root" && i+1 < len(args): // tests
+			o.root = args[i+1]
+			i++
+		case a == "--home" && i+1 < len(args): // tests
+			o.home = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-") || dateArg != "":
+			return exitError{1, "usage: hostprint since <YYYY-MM-DD|today|yesterday|Nd> [--json]"}
+		default:
+			dateArg = a
+		}
+	}
+	if dateArg == "" {
+		return exitError{1, "usage: hostprint since <YYYY-MM-DD|today|yesterday|Nd> [--json]"}
+	}
+	since, err := parseSince(dateArg, time.Now())
+	if err != nil {
+		return err
+	}
+	dir, err := snapshot.Dir()
+	if err != nil {
+		return err
+	}
+	o.dir = dir
+	b, err := boundary(o)
+	if err != nil {
+		return err
+	}
+	var events []sinceEvent
+	ar := apt.Collect(apt.Options{Root: o.root, Boundary: b.Time})
+	if ar.Available {
+		pkgs, _, _ := dpkg.Packages(o.root)
+		for _, e := range apt.Events(ar.Txs, pkgs, ar.Native, since, b.Time) {
+			events = append(events, sinceEvent{At: e.At, Source: apt.Name, Kind: e.Kind, What: e.Packages, How: e.How,
+				Command: e.Command, Count: e.Count, Interrupted: e.Interrupted, Installer: e.Installer})
+		}
+	}
+	er := etc.Collect(etc.Options{Root: o.root, Boundary: b})
+	generated := 0
+	if er.Available {
+		for _, it := range er.Items {
+			if it.When.IsZero() || it.When.Before(since) {
+				continue
+			}
+			if it.Class == item.ClassGenerated {
+				generated++
+				continue
+			}
+			events = append(events, sinceEvent{At: it.When, Source: etc.Name, Kind: it.State + "/" + it.Class, What: []string{it.Path()}})
+		}
+	}
+	dr := collectDconf(o, time.Now())
+	if dr.Available {
+		for _, it := range dr.Items {
+			if it.When.IsZero() || it.When.Before(since) || (it.Class != item.ClassChanged && it.Class != item.ClassTool) {
+				continue
+			}
+			what := it.Path()
+			if v := it.Meta["value"]; v != "" {
+				what += " = " + v
+			}
+			e := sinceEvent{At: it.When, Source: dconf.Name, Kind: "setting/" + it.Class, What: []string{what}}
+			if a, err := time.Parse(time.RFC3339, it.Meta["after"]); err == nil {
+				e.After = a
+			}
+			events = append(events, e)
+		}
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].At.Before(events[j].At) })
+	if asJSON {
+		if events == nil {
+			events = []sinceEvent{}
+		}
+		return writeJSON(out, events)
+	}
+	fmt.Fprintf(out, "hostprint since %s\n\n", since.Format("2006-01-02 15:04"))
+	if len(events) == 0 {
+		fmt.Fprintln(out, "Nothing found.")
+	}
+	for _, e := range events {
+		fmt.Fprintf(out, "%s  %s\n", e.At.Local().Format("2006-01-02 15:04"), sinceLine(e))
+	}
+	if generated > 0 {
+		fmt.Fprintf(out, "\n(+ %d files in /etc written by the system, not listed)\n", generated)
+	}
+	if !ar.Available {
+		fmt.Fprintf(out, "\napt: not available — %s\n", ar.Error)
+	}
+	if !er.Available {
+		fmt.Fprintf(out, "\n/etc: not available — %s\n", er.Error)
+	}
+	return nil
+}
+
+func sinceLine(e sinceEvent) string {
+	var s string
+	switch e.Kind {
+	case "installed":
+		s = "installed " + strings.Join(e.What, " ")
+	case "removed":
+		s = "removed " + strings.Join(e.What, " ")
+	case "upgraded":
+		s = "upgraded " + plural(e.Count, "package")
+	case "removed-by-system":
+		s = plural(e.Count, "package") + " removed by a GNOME tool (Software Updater / Language Support)"
+	case "setting/" + item.ClassChanged, "setting/" + item.ClassTool:
+		s = "setting " + strings.Join(e.What, " ")
+		if e.Kind == "setting/"+item.ClassTool {
+			s = "setting changed by an extension: " + strings.Join(e.What, " ")
+		}
+		if !e.After.IsZero() {
+			s += "  (changed between the scans of " + e.After.Local().Format("2006-01-02 15:04") + " and " + e.At.Local().Format("2006-01-02 15:04") + ")"
+		}
+		return s
+	default: // /etc: kind is "<state>/<class>"
+		state, class, _ := strings.Cut(e.Kind, "/")
+		verb := map[string]string{item.ClassChanged: "changed", item.ClassTool: "changed with a tool", item.ClassUnknown: "changed (not readable)"}[class]
+		if state == item.StateAbsent {
+			verb = "deleted"
+		}
+		s = verb + " " + strings.Join(e.What, " ")
+	}
+	var notes []string
+	if e.How != "" && (e.Kind == "installed" || e.Kind == "removed") {
+		notes = append(notes, e.How)
+	}
+	if e.Installer {
+		notes = append(notes, "during the install")
+	}
+	if e.Interrupted {
+		notes = append(notes, "interrupted")
+	}
+	if len(notes) > 0 {
+		s += "  (" + strings.Join(notes, "; ") + ")"
+	}
+	return s
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}

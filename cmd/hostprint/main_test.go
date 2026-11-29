@@ -1,0 +1,137 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/polettoespana/hostprint/internal/diff"
+)
+
+// fakeRoot: one hand-made file in /etc, newer than the installer logs.
+func fakeRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	future := time.Now().Add(time.Hour) // see etc_test.go: ctime is always "now"
+	w := func(rel, content string, mt time.Time) {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(content), 0o644)
+		os.Chtimes(p, mt, mt)
+	}
+	w("var/log/installer/installer-journal.txt", "x", future)
+	w("var/lib/dpkg/status", "", future.Add(-2*time.Hour))
+	w("var/lib/dpkg/info/base.list", "/etc\n", future.Add(-2*time.Hour))
+	w("etc/example/local.conf", "[ids]\n", future.Add(time.Hour))
+	return root
+}
+
+func runCmd(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := run(args, &out)
+	return out.String(), err
+}
+
+func TestScanAndDiff(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	root := fakeRoot(t)
+
+	if _, err := runCmd(t, "diff", "--root", root); err == nil || !strings.Contains(err.Error(), "hostprint scan") {
+		t.Fatalf("diff with no snapshot: %v", err)
+	}
+	out, err := runCmd(t, "scan", "--root", root)
+	if err != nil {
+		t.Fatalf("scan: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Changed by you (1)") || !strings.Contains(out, "/etc/example/local.conf") || !strings.Contains(out, "Snapshot saved") {
+		t.Fatalf("scan output:\n%s", out)
+	}
+	out, err = runCmd(t, "diff", "--root", root)
+	if err != nil || !strings.Contains(out, "No differences") {
+		t.Fatalf("diff right after scan: %v\n%s", err, out)
+	}
+	// edit the file: the diff must show it changed
+	p := filepath.Join(root, "etc/example/local.conf")
+	os.WriteFile(p, []byte("[ids]\n*\n"), 0o644)
+	os.Chtimes(p, time.Now().Add(3*time.Hour), time.Now().Add(3*time.Hour))
+	out, err = runCmd(t, "diff", "--root", root, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r diff.Result
+	if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Changed) != 1 || r.Changed[0].ID != "etc:/etc/example/local.conf" {
+		t.Fatalf("diff after edit: %v\n%s", err, out)
+	}
+	// the boundary is kept from the first snapshot even if the installer logs move
+	os.Chtimes(filepath.Join(root, "var/log/installer/installer-journal.txt"), time.Now().Add(10*time.Hour), time.Now().Add(10*time.Hour))
+	out, _ = runCmd(t, "scan", "--root", root, "--no-save")
+	if !strings.Contains(out, "kept from the first snapshot") || !strings.Contains(out, "/etc/example/local.conf") {
+		t.Fatalf("boundary not kept:\n%s", out)
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	for _, args := range [][]string{{}, {"nope"}, {"scan", "extra"}, {"diff", "a", "b", "c"}, {"scan", "--install-date", "28/11"}} {
+		_, err := runCmd(t, args...)
+		var ee exitError
+		if !errors.As(err, &ee) || ee.code != 1 {
+			t.Errorf("%v: want usage error (exit 1), got %v", args, err)
+		}
+	}
+}
+
+// A scan whose collector failed is not saved, so the next diff still compares
+// with the last good snapshot.
+func TestFailedScanNotSaved(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	root := fakeRoot(t)
+	if _, err := runCmd(t, "scan", "--root", root); err != nil {
+		t.Fatal(err)
+	}
+	busy := filepath.Join(root, "var/lib/dpkg/updates/0001")
+	os.MkdirAll(filepath.Dir(busy), 0o755)
+	os.WriteFile(busy, []byte("x"), 0o644)
+	for _, args := range [][]string{{"scan", "--root", root}, {"scan", "--root", root, "--json"}} {
+		_, err := runCmd(t, args...)
+		var ee exitError
+		if !errors.As(err, &ee) || ee.code != 2 {
+			t.Fatalf("%v: want exit 2, got %v", args, err)
+		}
+	}
+	os.Remove(busy)
+	out, err := runCmd(t, "diff", "--root", root)
+	if err != nil || !strings.Contains(out, "No differences") {
+		t.Fatalf("diff after a failed scan must compare with the good one: %v\n%s", err, out)
+	}
+	if _, err := runCmd(t, "diff", "nope"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unknown snapshot name: %v", err)
+	}
+}
+
+func TestParseSince(t *testing.T) {
+	now := time.Date(2026, 11, 28, 15, 30, 0, 0, time.Local)
+	ok := map[string]time.Time{
+		"today":      time.Date(2026, 11, 28, 0, 0, 0, 0, time.Local),
+		"yesterday":  time.Date(2026, 11, 27, 0, 0, 0, 0, time.Local),
+		"7d":         now.Add(-7 * 24 * time.Hour),
+		"0d":         now,
+		"2026-11-05": time.Date(2026, 11, 5, 0, 0, 0, 0, time.Local),
+	}
+	for arg, want := range ok {
+		got, err := parseSince(arg, now)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("%s: %v %v", arg, got, err)
+		}
+	}
+	for _, bad := range []string{"26/11", "-1d", "1.5d", "d", "week", "200000d"} {
+		if _, err := parseSince(bad, now); err == nil {
+			t.Errorf("%s should be rejected", bad)
+		}
+	}
+}

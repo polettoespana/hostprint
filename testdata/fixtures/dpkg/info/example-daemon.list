@@ -1,0 +1,13 @@
+/.
+/etc
+/etc/default
+/etc/default/example-daemon
+/etc/init.d
+/etc/init.d/example-daemon
+/usr
+/usr/bin
+/usr/bin/example-daemon
+/usr/lib
+/usr/lib/systemd
+/usr/lib/systemd/system
+/usr/lib/systemd/system/example-daemon.service

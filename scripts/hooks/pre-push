@@ -1,0 +1,93 @@
+#!/bin/sh
+# pre-push: nothing private leaves the machine.
+#
+# Enable once per clone:   git config core.hooksPath scripts/hooks
+# Needs the private words: HOSTPRINT_DEVBOX_DATA=/abs/path (uses its private-words.txt)
+#                      or HOSTPRINT_PRIVATE_WORDS_FILE=/abs/path/to/words.txt
+#
+# Checks, before anything is sent: the files (internal/privacy test), and for the
+# commits being pushed their added lines, new file names, messages, author/committer
+# and the ref names.
+# A hit never prints the word. GO overrides the go command.
+set -eu
+
+remote_name=${1:-origin}
+words=${HOSTPRINT_PRIVATE_WORDS_FILE:-}
+if [ -z "$words" ] && [ -n "${HOSTPRINT_DEVBOX_DATA:-}" ]; then
+	words=$HOSTPRINT_DEVBOX_DATA/private-words.txt
+fi
+if [ -z "$words" ] || [ ! -r "$words" ]; then
+	echo "pre-push: no private words file (set HOSTPRINT_DEVBOX_DATA or HOSTPRINT_PRIVATE_WORDS_FILE): push blocked" >&2
+	exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$words" | grep -v -e '^#' -e '^$' > "$tmp/words" || true
+if [ ! -s "$tmp/words" ]; then
+	echo "pre-push: the private words file is empty: push blocked" >&2
+	exit 1
+fi
+
+# hits FILE: print "private word #n" for each word found in FILE (never the word)
+hits() {
+	n=0 found=1
+	while IFS= read -r w; do
+		n=$((n + 1))
+		if grep -q -i -F -e "$w" "$1"; then
+			echo "  private word #$n"
+			found=0
+		fi
+	done < "$tmp/words"
+	return $found
+}
+
+root=$(git rev-parse --show-toplevel)
+if ! (cd "$root" && HOSTPRINT_PRIVATE_WORDS_FILE="$words" ${GO:-go} test -count=1 -run 'TestNoPersonalData|TestRules' ./internal/privacy/ > "$tmp/test.out" 2>&1); then
+	cat "$tmp/test.out" >&2
+	echo "pre-push: personal data in the files: push blocked" >&2
+	exit 1
+fi
+
+zero=0000000000000000000000000000000000000000
+bad=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+	case $local_sha in *[!0]*) ;; *) continue ;; esac # branch deletion: nothing sent
+	printf '%s\n%s\n' "$local_ref" "$remote_ref" > "$tmp/refs"
+	if hits "$tmp/refs" > "$tmp/r.out"; then
+		echo "pre-push: a ref name contains:" >&2
+		cat "$tmp/r.out" >&2
+		bad=1
+	fi
+	# an annotated tag: its own message and tagger
+	if [ "$(git cat-file -t "$local_sha")" = tag ]; then
+		git cat-file -p "$local_sha" > "$tmp/tag"
+		if hits "$tmp/tag" > "$tmp/t.out"; then
+			echo "pre-push: the tag being pushed contains:" >&2
+			cat "$tmp/t.out" >&2
+			bad=1
+		fi
+	fi
+	# a remote commit we don't have (not fetched) cannot bound the range: fail
+	# closed and check everything not already on this remote
+	if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+		range="$local_sha --not --remotes=$remote_name"
+	else
+		range="$remote_sha..$local_sha"
+	fi
+	# only what the push adds: commit headers and messages, added lines, new
+	# file names (removing private data must not be blocked); -m: merges too
+	# shellcheck disable=SC2086
+	if ! git log -p -m --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' $range > "$tmp/raw"; then
+		echo "pre-push: cannot read the commits being pushed: push blocked" >&2
+		exit 1
+	fi
+	awk '/^commit [0-9a-f]+$/ { body = 1 } /^diff --git / { body = 0 }
+		body || /^\+/ || /^rename to / || /^copy to / { print }' "$tmp/raw" > "$tmp/log"
+	if hits "$tmp/log" > "$tmp/l.out"; then
+		echo "pre-push: the commits being pushed (patches, messages or authors) contain:" >&2
+		cat "$tmp/l.out" >&2
+		bad=1
+	fi
+done
+[ $bad -eq 0 ] || { echo "pre-push: push blocked" >&2; exit 1; }
