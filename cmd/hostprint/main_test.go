@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +134,41 @@ func TestParseSince(t *testing.T) {
 	for _, bad := range []string{"26/11", "-1d", "1.5d", "d", "week", "200000d"} {
 		if _, err := parseSince(bad, now); err == nil {
 			t.Errorf("%s should be rejected", bad)
+		}
+	}
+}
+
+// TestVersionLdflags builds the binary as a release does and checks the injected version.
+func TestVersionLdflags(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a binary")
+	}
+	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	bin := filepath.Join(t.TempDir(), "hostprint")
+	build := exec.Command(goBin, "build", "-trimpath", "-ldflags", "-s -w -X main.version=9.8.7", "-o", bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin, "version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "hostprint 9.8.7" {
+		t.Errorf("version = %q, want %q", got, "hostprint 9.8.7")
+	}
+}
+
+func TestPseudoVersion(t *testing.T) {
+	for v, want := range map[string]bool{
+		"v0.0.0-20261129203000-abcdefabcdef":         true,
+		"v0.2.1-0.20261129203000-abcdefabcdef":       true,
+		"v0.2.1-0.20261129203000-abcdefabcdef+dirty": true,
+		"v0.2.0":       false,
+		"v0.2.0+dirty": false,
+	} {
+		if got := pseudoVersion.MatchString(v); got != want {
+			t.Errorf("pseudoVersion(%q) = %v, want %v", v, got, want)
 		}
 	}
 }

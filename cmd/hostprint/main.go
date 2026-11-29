@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +25,25 @@ import (
 	"github.com/polettoespana/hostprint/internal/snapshot"
 )
 
-const version = "0.2.0-dev"
+// version is set at release by -ldflags "-X main.version=…" (GoReleaser). A source build of
+// a tagged module (go install …@v0.2.0) reports the module version instead; a plain go build
+// of a working tree keeps this value.
+var version = "0.2.0-dev"
+
+// pseudoVersion matches Go's pseudo-versions (an untagged commit): …-yyyymmddhhmmss-abcdefabcdef[+dirty].
+var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}(\+dirty)?$`)
+
+func currentVersion() string {
+	if !strings.HasSuffix(version, "-dev") {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if v := bi.Main.Version; v != "" && v != "(devel)" && !pseudoVersion.MatchString(v) {
+			return strings.TrimPrefix(v, "v") // e.g. "0.2.0", or "0.2.0+dirty" from a modified checkout of the tag
+		}
+	}
+	return version
+}
 
 const usage = `hostprint — what you changed on this machine compared to a fresh install
 
@@ -75,7 +95,7 @@ func run(args []string, out io.Writer) error {
 	case "since":
 		return cmdSince(args[1:], out)
 	case "version", "--version":
-		fmt.Fprintln(out, "hostprint", version)
+		fmt.Fprintln(out, "hostprint", currentVersion())
 		return nil
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
@@ -163,7 +183,7 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 	}
 	host, _ := os.Hostname()
 	s := &snapshot.Snapshot{
-		Version: snapshot.Version, HostprintVersion: version, RulesVersion: etc.RulesVersion,
+		Version: snapshot.Version, HostprintVersion: currentVersion(), RulesVersion: etc.RulesVersion,
 		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion},
 		Host:          host, CreatedAt: time.Now().UTC(),
 		InstallBoundary: snapshot.Boundary{Time: b.Time.UTC(), Source: b.Source},
