@@ -1,7 +1,7 @@
 # FAQ
 
-Short answers to common questions: root, privacy, changes that are not listed, the install date, dates, other
-systems, uninstalling. To get started, see the [quick start](quick-start.md).
+Short answers to common questions: root, privacy, the install script, updating, changes that are not listed, the
+install date, dates, other systems, uninstalling. To get started, see the [quick start](quick-start.md).
 
 ## Does it need root?
 
@@ -14,6 +14,24 @@ belong to your user, and with sudo hostprint would look at root's instead.
 
 No. hostprint never uses the network. It reads files on your machine and writes its snapshots to your home folder,
 nothing else.
+
+Only the install script uses the network, once: it downloads from hostprint.online (the script) and from GitHub (the
+release). Like any download, both see your IP address.
+
+## Is the install script safe?
+
+It is short and you can [read it](https://github.com/polettoespana/hostprint/blob/main/scripts/install.sh) first. It
+downloads the release for your processor, checks its SHA-256 against `checksums.txt`, and copies one file,
+`hostprint`, to `~/.local/bin`. It uses no sudo and changes nothing else: no shell files, no system folders.
+
+The checksum catches a broken or cut-off download. It cannot prove the release itself is genuine, because
+`checksums.txt` comes from the same place. If you want to trust only the source code, build hostprint from source
+(see the [quick start](quick-start.md#from-source)).
+
+## How do I update?
+
+Run the install command again: it replaces `hostprint` with the latest release. Your snapshots stay as they are.
+`hostprint version` tells you which version you have.
 
 ## Is it a backup?
 
@@ -89,8 +107,8 @@ sources: they are on the roadmap.
 
 ## How do I remove hostprint and its data?
 
-Delete the `hostprint` file you built, and the folder `~/.local/share/hostprint/` (or
-`$XDG_DATA_HOME/hostprint/`). hostprint writes nothing else.
+Delete the program, `~/.local/bin/hostprint` (or wherever you put it), and its data, the folder
+`~/.local/share/hostprint/` (or `$XDG_DATA_HOME/hostprint/`). hostprint writes nothing else.
 
 ## Where do I report a problem?
 

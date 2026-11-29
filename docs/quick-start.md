@@ -1,10 +1,41 @@
 # Quick start
 
 This page takes you from nothing to your first list of changes, then shows how to follow what changes over time.
-hostprint works today on Ubuntu with GNOME. There is no installable release yet, so you build it from source: it
-takes a minute.
+hostprint works today on Ubuntu with GNOME, on 64-bit PCs (amd64) and ARM (arm64).
 
-## 1. Build it
+## 1. Install
+
+hostprint is a single file, with nothing else to install. Pick one way.
+
+### With the install script
+
+```sh
+curl -fsSL https://hostprint.online/install.sh | sh
+```
+
+The script downloads the build for your machine from the
+[latest release](https://github.com/polettoespana/hostprint/releases/latest), checks its SHA-256 and puts `hostprint`
+in `~/.local/bin`, with no sudo. If that folder is new, log out and back in so your shell finds it. You can
+[read the script](https://github.com/polettoespana/hostprint/blob/main/scripts/install.sh) before running it.
+
+To install into another folder or a given version, set the options **after the pipe**:
+
+```sh
+curl -fsSL https://hostprint.online/install.sh | HOSTPRINT_INSTALL_DIR="$HOME/bin" HOSTPRINT_VERSION=v0.2.0 sh
+```
+
+### By hand
+
+Download `hostprint_linux_amd64.tar.gz` (or `hostprint_linux_arm64.tar.gz`) and `checksums.txt` from the
+[release page](https://github.com/polettoespana/hostprint/releases/latest), then:
+
+```sh
+sha256sum --ignore-missing -c checksums.txt
+tar -xzf hostprint_linux_amd64.tar.gz hostprint
+mkdir -p ~/.local/bin && mv hostprint ~/.local/bin/
+```
+
+### From source
 
 You need [Go](https://go.dev/dl/) 1.27.4 or later (on Ubuntu: `sudo snap install go --classic`) and git.
 
@@ -12,11 +43,13 @@ You need [Go](https://go.dev/dl/) 1.27.4 or later (on Ubuntu: `sudo snap install
 git clone https://github.com/polettoespana/hostprint.git
 cd hostprint
 go build -o hostprint ./cmd/hostprint
-./hostprint version
 ```
 
-The result is a single file, `hostprint`, with nothing else to install. Copy it wherever you like, for example
-`~/.local/bin/`. The examples below write `hostprint` for it.
+Then copy `hostprint` wherever you like, for example `~/.local/bin/`. Check that it works:
+
+```sh
+hostprint version
+```
 
 ## 2. Your first scan
 

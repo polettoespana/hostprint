@@ -92,8 +92,10 @@ main() {
 		say "Note: $dir is not in your PATH yet."
 		if [ "$dir" = "$HOME/.local/bin" ]; then
 			say "  On Ubuntu, log out and back in: it is added at login once the folder exists."
+			say "  Or add this line to ~/.profile:  export PATH=\"$dir:\$PATH\""
+		else
+			say "  Add this line to ~/.profile:  export PATH=\"$dir:\$PATH\""
 		fi
-		say "  Or add this line to ~/.profile:  export PATH=\"$dir:\$PATH\""
 		say "  Until then, run it as: $dir/hostprint"
 		;;
 	esac
