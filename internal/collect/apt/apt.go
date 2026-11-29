@@ -30,6 +30,10 @@ type Options struct {
 	// Frozen are the apt items of the first snapshot: their classification is
 	// kept when the history no longer reaches the install (log rotation).
 	Frozen map[string]item.Item
+	// FrozenBoundary is the install date of the snapshot Frozen comes from. When it
+	// differs from Boundary (the date was corrected with --install-date), frozen items
+	// that carry a date from apt's history are re-dated against Boundary.
+	FrozenBoundary time.Time
 }
 
 // Result of a collection.
@@ -38,9 +42,12 @@ type Result struct {
 	Error     string
 	Items     []item.Item
 	Txs       []apthistory.Tx // for `since`
-	Reaches   bool            // the history goes back to the install
-	Native    string          // native architecture
-	Skipped   []string        // rotated history files that could not be read
+	// Redated counts the frozen packages whose class changed when re-dated against a
+	// changed install date (only when the history does not reach the install).
+	Redated int
+	Reaches bool     // the history goes back to the install
+	Native  string   // native architecture
+	Skipped []string // rotated history files that could not be read
 }
 
 // Wall converts a history time (wall clock without zone) to local time.
@@ -174,6 +181,7 @@ func Collect(o Options) Result {
 		return s
 	}
 	reaches := false
+	redatedN := 0
 	for _, tx := range txs {
 		if !PostInstall(tx, o.Boundary) {
 			reaches = true
@@ -267,7 +275,11 @@ func Collect(o Options) Result {
 		case reaches:
 			it.Class, it.Reason, it.WhenSource = item.ClassGenerated, "install", "apt-history"
 		default:
-			it = fallback(it, q, o.Frozen)
+			var redated bool
+			it, redated = fallback(it, q, o)
+			if redated {
+				redatedN++
+			}
 		}
 		items = append(items, it)
 	}
@@ -286,7 +298,23 @@ func Collect(o Options) Result {
 		}
 		switch {
 		case !reaches:
-			f, ok := o.Frozen[id]
+			f, ok := o.Frozen[id] // removals here are all after the install (else the history would reach it)
+			if ok && o.redate() && f.State == item.StatePresent && f.WhenSource == "apt-history" && !f.When.IsZero() {
+				// installed by a dated transaction: with the corrected install date it was
+				// there at the install (came with the system), or added later by you
+				was := f.Class
+				if !f.When.After(o.Boundary) {
+					f.Class, f.Reason = item.ClassGenerated, "install"
+				} else {
+					f.Class, f.Reason = item.ClassChanged, ""
+				}
+				if f.Class != was {
+					redatedN++
+				}
+				if f.Class == item.ClassChanged {
+					continue // added by you after the install, then removed: nothing to restore (as when the history reaches)
+				}
+			}
 			switch {
 			case ok && f.State == item.StateAbsent:
 				it.Class = f.Class
@@ -305,23 +333,43 @@ func Collect(o Options) Result {
 		items = append(items, it)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-	return Result{Available: true, Items: items, Txs: txs, Reaches: reaches, Native: native, Skipped: skipped}
+	if reaches {
+		redatedN = 0
+	}
+	return Result{Available: true, Items: items, Txs: txs, Reaches: reaches, Native: native, Skipped: skipped, Redated: redatedN}
+}
+
+// redate reports whether the frozen items must be re-dated: the install date
+// changed since the snapshot they come from.
+func (o Options) redate() bool {
+	return !o.FrozenBoundary.IsZero() && !o.FrozenBoundary.Equal(o.Boundary)
 }
 
 // fallback classifies a manual package when the history does not reach the install.
-func fallback(it item.Item, q dpkg.Package, frozen map[string]item.Item) item.Item {
-	if f, ok := frozen[it.ID]; ok && f.State == item.StatePresent {
+// When the install date changed since the frozen snapshot (o.redate), a frozen item
+// dated from apt's history is classified again against the current date (reported
+// as true): installed at or before it → part of the install, after it → by you.
+func fallback(it item.Item, q dpkg.Package, o Options) (item.Item, bool) {
+	if f, ok := o.Frozen[it.ID]; ok && f.State == item.StatePresent {
 		it.Class, it.Reason, it.When, it.WhenSource = f.Class, f.Reason, f.When, f.WhenSource
 		it.Meta["frozen"] = "1"
-		return it
+		if o.redate() && f.WhenSource == "apt-history" && !f.When.IsZero() {
+			if f.When.After(o.Boundary) {
+				it.Class, it.Reason = item.ClassChanged, ""
+			} else {
+				it.Class, it.Reason = item.ClassGenerated, "install"
+			}
+			return it, it.Class != f.Class
+		}
+		return it, false
 	}
 	if q.Priority == "required" || q.Priority == "important" {
 		it.Class, it.Reason, it.WhenSource = item.ClassGenerated, "install", "priority"
-		return it
+		return it, false
 	}
 	it.Class, it.WhenSource = item.ClassChanged, "unknown"
 	it.Meta["history"] = "none"
-	return it
+	return it, false
 }
 
 func splitKey(k string) (name, arch string) {

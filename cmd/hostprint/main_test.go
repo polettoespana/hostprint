@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/polettoespana/hostprint/internal/collect/dconf"
 	"github.com/polettoespana/hostprint/internal/diff"
+	"github.com/polettoespana/hostprint/internal/item"
 )
 
 // fakeRoot: one hand-made file in /etc, newer than the installer logs.
@@ -70,10 +72,10 @@ func TestScanAndDiff(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Changed) != 1 || r.Changed[0].ID != "etc:/etc/example/local.conf" {
 		t.Fatalf("diff after edit: %v\n%s", err, out)
 	}
-	// the boundary is kept from the first snapshot even if the installer logs move
+	// the boundary is kept from the snapshots even if the installer logs move
 	os.Chtimes(filepath.Join(root, "var/log/installer/installer-journal.txt"), time.Now().Add(10*time.Hour), time.Now().Add(10*time.Hour))
 	out, _ = runCmd(t, "scan", "--root", root, "--no-save")
-	if !strings.Contains(out, "kept from the first snapshot") || !strings.Contains(out, "/etc/example/local.conf") {
+	if !strings.Contains(out, "kept from your last scan, from /var/log/installer") || !strings.Contains(out, "/etc/example/local.conf") {
 		t.Fatalf("boundary not kept:\n%s", out)
 	}
 }
@@ -170,5 +172,104 @@ func TestPseudoVersion(t *testing.T) {
 		if got := pseudoVersion.MatchString(v); got != want {
 			t.Errorf("pseudoVersion(%q) = %v, want %v", v, got, want)
 		}
+	}
+}
+
+// TestInstallDateKept: --install-date given once is kept by later scans, with notes.
+func TestInstallDateKept(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	root := fakeRoot(t)
+	if _, err := runCmd(t, "scan", "--root", root); err != nil {
+		t.Fatal(err)
+	}
+	// correct the date: a note says it changed and is kept
+	out, err := runCmd(t, "scan", "--root", root, "--install-date", "2026-10-01T09:15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Note: install date changed:") || !strings.Contains(out, "Later scans use the new one.") {
+		t.Fatalf("no change note:\n%s", out)
+	}
+	// next scan without the flag: the corrected date, labelled
+	out, _ = runCmd(t, "scan", "--root", root, "--json", "--no-save")
+	var s struct {
+		InstallBoundary struct {
+			Time           time.Time
+			Source, Origin string
+		} `json:"install_boundary"`
+	}
+	if err := json.Unmarshal([]byte(out), &s); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 10, 1, 9, 15, 0, 0, time.Local)
+	if !s.InstallBoundary.Time.Equal(want) || s.InstallBoundary.Source != "snapshot" || s.InstallBoundary.Origin != "flag" {
+		t.Fatalf("date not kept: %+v", s.InstallBoundary)
+	}
+	out, _ = runCmd(t, "scan", "--root", root, "--no-save")
+	if !strings.Contains(out, "kept from your last scan, from --install-date") || strings.Contains(out, "install date changed") {
+		t.Fatalf("label or spurious note:\n%s", out)
+	}
+	// the same date again: no note
+	out, _ = runCmd(t, "scan", "--root", root, "--install-date", "2026-10-01T09:15", "--no-save")
+	if strings.Contains(out, "install date changed") {
+		t.Fatalf("note for an unchanged date:\n%s", out)
+	}
+	// a different date with --no-save: says it is not kept
+	out, _ = runCmd(t, "scan", "--root", root, "--install-date", "2026-09-30", "--no-save")
+	if !strings.Contains(out, "This scan was not saved: give --install-date again next time.") {
+		t.Fatalf("no-save note missing:\n%s", out)
+	}
+	// diff between the first scan (installer date) and the corrected one: the note
+	dir := filepath.Join(os.Getenv("XDG_DATA_HOME"), "hostprint", "snapshots")
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	if len(files) != 2 {
+		t.Fatalf("want 2 saved snapshots, got %d", len(files))
+	}
+	out, _ = runCmd(t, "diff", files[0], files[1])
+	if !strings.Contains(out, "Note: the install date changed between these scans") {
+		t.Fatalf("diff note missing:\n%s", out)
+	}
+}
+
+// TestInstallDateFlagDayRoundTrip: a whole-day date survives the JSON round trip
+// (23:59:59.999999999) and keeps its "whole day" note in later scans.
+func TestInstallDateFlagDayRoundTrip(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	root := fakeRoot(t)
+	if _, err := runCmd(t, "scan", "--root", root, "--install-date", "2026-10-01"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runCmd(t, "scan", "--root", root, "--install-date", "2026-10-01", "--no-save")
+	if strings.Contains(out, "install date changed") {
+		t.Fatalf("flag-day date changed after a round trip:\n%s", out)
+	}
+	out, _ = runCmd(t, "scan", "--root", root, "--no-save")
+	if !strings.Contains(out, "counts the whole install day") {
+		t.Fatalf("flag-day note lost in later scans:\n%s", out)
+	}
+}
+
+// TestAutoSwitchHidden: a setting an extension switches by itself (day/night) is
+// hidden from diff unless --all, and from since; a key that becomes or stops being
+// automatic is still shown.
+func TestAutoSwitchHidden(t *testing.T) {
+	auto := func(v string) *item.Item {
+		return &item.Item{ID: "dconf:/org/gnome/desktop/interface/color-scheme", Source: dconf.Name, Class: item.ClassTool,
+			Reason: "night-theme-switcher", Value: v, Meta: map[string]string{"auto": "switched day/night"}}
+	}
+	mine := &item.Item{ID: "dconf:/org/gnome/desktop/interface/color-scheme", Source: dconf.Name, Class: item.ClassChanged, Value: "sha256:x", Meta: map[string]string{}}
+	r := diff.Result{Changed: []diff.Change{
+		{ID: "day-to-night", A: auto("sha256:day"), B: auto("sha256:night")},
+		{ID: "became-auto", A: mine, B: auto("sha256:night")},
+	}}
+	got, hidden := hideNoise(r)
+	if hidden != 1 || len(got.Changed) != 1 || got.Changed[0].ID != "became-auto" {
+		t.Fatalf("hidden %d, kept %+v", hidden, got.Changed)
+	}
+	if sinceSetting(*auto("sha256:night")) {
+		t.Error("an automatic switch must not be in since")
+	}
+	if !sinceSetting(*mine) {
+		t.Error("a change of yours must be in since")
 	}
 }

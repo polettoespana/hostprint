@@ -51,6 +51,25 @@ Then copy `hostprint` wherever you like, for example `~/.local/bin/`. Check that
 hostprint version
 ```
 
+### Update
+
+hostprint does not update itself (it never uses the network). To get a new version, do again what you did to
+install it:
+
+- **With the install script:** run the same command again. It replaces `hostprint` with the latest release.
+- **By hand:** download the new archive and `checksums.txt`, and repeat the same three steps.
+- **From source:** in the folder you cloned, `git pull`, then build again with the same `go build` line.
+
+Then check the version:
+
+```sh
+hostprint version
+```
+
+What changed in each version is in the
+[release notes](https://github.com/polettoespana/hostprint/releases). Your snapshots stay where they are, and the new
+version reads them.
+
 ## 2. Your first scan
 
 Run it as your normal user, not with sudo:

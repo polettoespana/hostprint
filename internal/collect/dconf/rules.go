@@ -4,7 +4,7 @@ import "regexp"
 
 // RulesVersion changes whenever the rules below change, so diff can tell a
 // reclassification from a real change.
-const RulesVersion = 2 // 2: first-login values from the fresh-user oracle (2026-11-29)
+const RulesVersion = 3 // 2: first-login values from the fresh-user oracle (2026-11-29); 3: Night Theme Switcher's color-scheme (2026-11-29)
 
 // Reasons of generated (not "changed by you") keys.
 const (

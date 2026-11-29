@@ -31,7 +31,7 @@ The checksum catches a broken or cut-off download. It cannot prove the release i
 ## How do I update?
 
 Run the install command again: it replaces `hostprint` with the latest release. Your snapshots stay as they are.
-`hostprint version` tells you which version you have.
+See [Update](quick-start.md#update) in the quick start for the other ways to install.
 
 ## Is it a backup?
 
@@ -62,13 +62,16 @@ Within those sources, some things are counted rather than listed. Try `hostprint
 
 ## I changed a setting, but it isn't under "Changed by you"
 
-Three common reasons:
+Four common reasons:
 
 - **You set it back to the default.** hostprint compares with the default, and it counts the setting under "set to
   the default".
 - **It is app state, not a setting.** Window sizes, last folders and similar values that apps write by themselves are
   counted under "app state".
 - **The app is gone.** Settings of apps you removed are counted under "left by removed apps".
+- **An extension sets it.** Some settings are switched by an extension on its own, like the light/dark style by Night
+  Theme Switcher. They are listed under "Changed by an extension or app", and their day/night switches are left out of
+  `diff` (unless `--all`) and `since`.
 
 `hostprint scan --all` lists them all.
 
@@ -83,8 +86,9 @@ hostprint scan --install-date 2026-10-01T09:15
 
 With only a date (`2026-10-01`), the whole day counts as "the install". Add the time to be precise.
 
-Later scans without `--install-date` reuse the install date of your **first** snapshot. If that one was wrong, delete
-the snapshots (`~/.local/share/hostprint/snapshots/`) and scan again with the right `--install-date`.
+You only need to give it once: later scans reuse the install date of your last scan, and the first line of the output
+says where it came from. When the date changes, hostprint says so, and `hostprint diff` warns that files and packages
+may look added, removed or reclassified because of the new date, not because of something you did.
 
 ## What do the dates mean?
 

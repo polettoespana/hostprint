@@ -28,7 +28,8 @@ const Name = "etc"
 // Boundary is the moment the install finished: changes are what came after.
 type Boundary struct {
 	Time   time.Time `json:"time"`
-	Source string    `json:"source"` // "installer-logs" | "snapshot" | "flag"
+	Source string    `json:"source"` // "installer-logs" | "snapshot" | "flag" | "flag-day"
+	Origin string    `json:"origin"` // where the date came from first (kept across snapshots)
 }
 
 // FindBoundary returns the latest mtime of the files under
@@ -59,7 +60,7 @@ func FindBoundary(root string) (Boundary, error) {
 	if latest.IsZero() {
 		return Boundary{}, fmt.Errorf("install date not found: %s is empty (use --install-date)", dir)
 	}
-	return Boundary{Time: latest, Source: "installer-logs"}, nil
+	return Boundary{Time: latest, Source: "installer-logs", Origin: "installer-logs"}, nil
 }
 
 // Options for Collect.

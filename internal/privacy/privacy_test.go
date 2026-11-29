@@ -29,9 +29,13 @@ var (
 	scratchRe = regexp.MustCompile(`-home-[A-Za-z0-9]`)
 )
 
-// allowed e-mail addresses and domains (the publisher, examples, distro maintainers).
+// allowed e-mail addresses and domains (the publisher, examples, distro maintainers),
+// and GNOME extension UUIDs, which have the shape of an address but name a public extension.
 var (
-	allowedEmails  = map[string]bool{"info@poletto.es": true}
+	allowedEmails = map[string]bool{
+		"info@poletto.es":                    true,
+		"nightthemeswitcher@romainvigier.fr": true, // extension UUID (collect/dconf)
+	}
 	allowedDomains = []string{"example.org", "example.com", "debian.org", "ubuntu.com"}
 )
 

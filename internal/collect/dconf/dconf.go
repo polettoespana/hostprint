@@ -124,6 +124,15 @@ func Collect(o Options) Result {
 		}
 	}
 
+	// Night Theme Switcher sets color-scheme by itself at sunrise and sunset
+	values := map[string]*gvariant.Value{}
+	for _, en := range entries {
+		if en.err == nil {
+			values[en.path] = en.v
+		}
+	}
+	ntsSchemes := nightThemeSwitcher(o.Root, filepath.Join(o.Root, o.Home), src, desktops, values)
+
 	reloc := map[string]*schema.Schema{} // dir → matched relocatable schema
 	for dir, es := range byDir {
 		if src.HasPath(dir) {
@@ -178,6 +187,12 @@ func Collect(o Options) Result {
 			keepText = false
 		case tools[en.path] != "":
 			it.Class, it.Reason = item.ClassTool, tools[en.path]
+		case en.path == colorSchemeKey && en.v.Type.Code == 's' && ntsSchemes[en.v.Str]:
+			// switched day/night by the extension. A manual "Dark Style" toggle lands here too while the
+			// extension is active: the extension adopts it and overrides it at the next sunrise or
+			// sunset (ColorSchemeSwitcher.js syncTimeToColorScheme), so it is not a lasting change of yours.
+			it.Class, it.Reason = item.ClassTool, "night-theme-switcher"
+			it.Meta["auto"] = "switched day/night"
 		case key == nil:
 			it.Class, it.Reason = item.ClassGenerated, ReasonNoSchema
 		default:
@@ -461,4 +476,64 @@ func desktopNames(file string) []string {
 		}
 	}
 	return nil
+}
+
+const (
+	ntsUUID        = "nightthemeswitcher@romainvigier.fr"
+	ntsSchemeDir   = "/org/gnome/shell/extensions/nightthemeswitcher/color-scheme/"
+	colorSchemeKey = "/org/gnome/desktop/interface/color-scheme"
+)
+
+// nightThemeSwitcher returns the color schemes Night Theme Switcher sets by day and
+// by night, or nil when it is not active: its folder must exist (a UUID can stay in
+// enabled-extensions after the extension is deleted), it must be in enabled-extensions
+// and not in disabled-extensions, and user extensions must not be disabled. Keys the
+// user never wrote take their schema default for this desktop; the day/night values
+// come from the extension's own schema (read with the extension dirs).
+func nightThemeSwitcher(root, home string, src *schema.Source, desktops []string, values map[string]*gvariant.Value) map[string]bool {
+	found := false
+	for _, d := range []string{filepath.Join(home, ".local/share/gnome-shell/extensions", ntsUUID), filepath.Join(root, "/usr/share/gnome-shell/extensions", ntsUUID)} {
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	get := func(path string) *gvariant.Value {
+		if v := values[path]; v != nil {
+			return v
+		}
+		if _, k := src.Lookup(path); k != nil {
+			v, _ := k.DefaultFor(desktops) // the bool only says whether a desktop override was used
+			return v
+		}
+		return nil
+	}
+	has := func(v *gvariant.Value, s string) bool {
+		if v == nil || v.Type.String() != "as" {
+			return false
+		}
+		for _, c := range v.Children {
+			if c.Str == s {
+				return true
+			}
+		}
+		return false
+	}
+	if v := get("/org/gnome/shell/disable-user-extensions"); v != nil && v.Type.Code == 'b' && v.Bool {
+		return nil
+	}
+	if !has(get("/org/gnome/shell/enabled-extensions"), ntsUUID) || has(get("/org/gnome/shell/disabled-extensions"), ntsUUID) {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, k := range []string{"day", "night"} {
+		v := get(ntsSchemeDir + k)
+		if v == nil || v.Type.Code != 's' {
+			return nil // its schema is missing: it cannot be running as we know it
+		}
+		out[v.Str] = true
+	}
+	return out
 }

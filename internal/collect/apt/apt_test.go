@@ -293,3 +293,117 @@ func TestMarkedManualAndRemovalKinds(t *testing.T) {
 		t.Errorf("interrupted transaction: %+v", last)
 	}
 }
+
+// TestRedatedFrozen: the install date was corrected (moved later) after the first
+// scan, and apt's history has since rotated. Frozen packages dated before the new
+// date become part of the install; those after it stay yours; undated ones keep
+// their class.
+func TestRedatedFrozen(t *testing.T) {
+	f := newFake(t)
+	f.status("tool-a installed optional", "tool-b installed optional", "tool-c installed optional", "example-cli installed optional")
+	f.history(tx("2025-12-02  10:00:00", "apt install example-cli", "Install: example-cli:amd64 (1.0)"))
+	oldBoundary := boundary.AddDate(0, 0, -30)
+	frozen := map[string]item.Item{
+		// installed between the old and the new install date: part of the install now
+		"apt:tool-a": {ID: "apt:tool-a", State: item.StatePresent, Class: item.ClassChanged, When: boundary.AddDate(0, 0, -10), WhenSource: "apt-history"},
+		// installed after the new date: still yours
+		"apt:tool-b": {ID: "apt:tool-b", State: item.StatePresent, Class: item.ClassChanged, When: boundary.AddDate(0, 0, 5), WhenSource: "apt-history"},
+		// no date (marked manual): unchanged
+		"apt:tool-c": {ID: "apt:tool-c", State: item.StatePresent, Class: item.ClassChanged, WhenSource: "unknown"},
+	}
+	run := func(fb time.Time) (map[string]item.Item, Result) {
+		r := Collect(Options{Root: f.root, Boundary: boundary, Frozen: frozen, FrozenBoundary: fb})
+		m := map[string]item.Item{}
+		for _, it := range r.Items {
+			m[it.ID] = it
+		}
+		return m, r
+	}
+	m, r := run(oldBoundary)
+	if r.Reaches {
+		t.Fatal("the history must not reach the install in this test")
+	}
+	if c := m["apt:tool-a"]; c.Class != item.ClassGenerated || c.Reason != "install" || c.Meta["frozen"] != "1" {
+		t.Errorf("tool-a not re-dated into the install: %+v", c)
+	}
+	if c := m["apt:tool-b"]; c.Class != item.ClassChanged {
+		t.Errorf("tool-b must stay yours: %+v", c)
+	}
+	if c := m["apt:tool-c"]; c.Class != item.ClassChanged || c.WhenSource != "unknown" {
+		t.Errorf("tool-c must keep its class: %+v", c)
+	}
+	if r.Redated != 1 {
+		t.Errorf("Redated = %d, want 1 (only tool-a changed class)", r.Redated)
+	}
+	// same date as the frozen snapshot: nothing re-dated
+	m, r = run(boundary)
+	if c := m["apt:tool-a"]; c.Class != item.ClassChanged || r.Redated != 0 {
+		t.Errorf("same date must keep the frozen class: %+v, redated %d", c, r.Redated)
+	}
+	// moved earlier: tool-a (after the new date) stays yours, and a frozen
+	// "install" item dated after the new date becomes yours
+	frozen["apt:tool-a"] = item.Item{ID: "apt:tool-a", State: item.StatePresent, Class: item.ClassGenerated, Reason: "install", When: boundary.AddDate(0, 0, -10), WhenSource: "apt-history"}
+	r = Collect(Options{Root: f.root, Boundary: boundary.AddDate(0, 0, -20), Frozen: frozen, FrozenBoundary: boundary})
+	for _, it := range r.Items {
+		if it.ID == "apt:tool-a" && it.Class != item.ClassChanged {
+			t.Errorf("date moved earlier: tool-a installed after it must be yours: %+v", it)
+		}
+	}
+}
+
+// TestRedatedRemovals: with a corrected install date and a rotated history, a frozen
+// package removed since is "removed by you (came with the system)" when it was
+// installed before the new date, and left out when it was added after it.
+func TestRedatedRemovals(t *testing.T) {
+	f := newFake(t)
+	f.status("tool-a config-files optional", "tool-b config-files optional", "example-cli installed optional")
+	f.history(
+		tx("2025-12-02  10:00:00", "apt install example-cli", "Install: example-cli:amd64 (1.0)"),
+		tx("2025-12-03  10:00:00", "apt purge tool-a tool-b", "Purge: tool-a:amd64 (1.0), tool-b:amd64 (1.0)"),
+	)
+	frozen := map[string]item.Item{
+		"apt:tool-a": {ID: "apt:tool-a", State: item.StatePresent, Class: item.ClassChanged, When: boundary.AddDate(0, 0, -10), WhenSource: "apt-history"},
+		"apt:tool-b": {ID: "apt:tool-b", State: item.StatePresent, Class: item.ClassChanged, When: boundary.AddDate(0, 0, 5), WhenSource: "apt-history"},
+	}
+	r := Collect(Options{Root: f.root, Boundary: boundary, Frozen: frozen, FrozenBoundary: boundary.AddDate(0, 0, -30)})
+	m := map[string]item.Item{}
+	for _, it := range r.Items {
+		m[it.ID] = it
+	}
+	if c, ok := m["apt:tool-a"]; !ok || c.Class != item.ClassChanged || c.State != item.StateAbsent {
+		t.Errorf("tool-a (installed before the new date) must be removed by you: %+v", c)
+	}
+	if c, ok := m["apt:tool-b"]; ok {
+		t.Errorf("tool-b (added after the install, then removed) must be left out: %+v", c)
+	}
+}
+
+// TestRedateNoEffectWhenHistoryReaches: when the history reaches the install, the
+// frozen base is not used, so a different frozen date changes nothing.
+func TestRedateNoEffectWhenHistoryReaches(t *testing.T) {
+	f := newFake(t)
+	f.status("ubuntu-desktop installed optional", "example-cli installed optional", "example-gone config-files optional")
+	f.history(
+		tx("2025-11-09  11:00:00", "/usr/bin/apt-get install ubuntu-desktop", "Install: ubuntu-desktop:amd64 (1.0)"),
+		tx("2025-12-02  10:00:00", "apt install example-cli", "Install: example-cli:amd64 (1.0)"),
+		tx("2025-12-03  10:00:00", "apt purge example-gone", "Purge: example-gone:amd64 (1.0)"),
+	)
+	frozen := map[string]item.Item{
+		"apt:ubuntu-desktop": {ID: "apt:ubuntu-desktop", State: item.StatePresent, Class: item.ClassChanged, When: boundary.AddDate(0, 0, 1), WhenSource: "apt-history"},
+	}
+	key := func(r Result) string {
+		var b strings.Builder
+		for _, it := range r.Items {
+			b.WriteString(it.ID + "=" + it.Class + "/" + it.Reason + ";")
+		}
+		return b.String()
+	}
+	plain := Collect(Options{Root: f.root, Boundary: boundary})
+	if !plain.Reaches {
+		t.Fatal("the history must reach the install in this test")
+	}
+	with := Collect(Options{Root: f.root, Boundary: boundary, Frozen: frozen, FrozenBoundary: boundary.AddDate(0, 0, -30)})
+	if key(plain) != key(with) || with.Redated != 0 {
+		t.Errorf("frozen base used although the history reaches:\n%s\n%s (redated %d)", key(plain), key(with), with.Redated)
+	}
+}

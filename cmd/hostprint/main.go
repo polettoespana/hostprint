@@ -140,6 +140,7 @@ func cmdScan(args []string, out io.Writer) error {
 	}
 	o.dir = dir
 	prevDconf, _ := snapshot.LatestWith(dir, dconf.Name)
+	prevBoundary, _ := snapshot.LatestBoundary(dir)
 	s, err := scan(o)
 	if err != nil {
 		return err
@@ -150,12 +151,22 @@ func cmdScan(args []string, out io.Writer) error {
 			return fmt.Errorf("saving snapshot: %w", err)
 		}
 	}
+	var notes []string
+	if o.installDate != "" && prevBoundary != nil && !prevBoundary.InstallBoundary.Time.Equal(s.InstallBoundary.Time) {
+		n := fmt.Sprintf("Note: install date changed: %s → %s.", localTime(prevBoundary.InstallBoundary.Time), localTime(s.InstallBoundary.Time))
+		if s.Path != "" { // built after the save: a scan with a failed collector is not saved either
+			n += " Later scans use the new one."
+		} else {
+			n += " This scan was not saved: give --install-date again next time."
+		}
+		notes = append(notes, n)
+	}
 	if *asJSON {
 		if err := writeJSON(out, s); err != nil {
 			return err
 		}
 	} else {
-		printScan(out, s, *all, prevDconf == nil)
+		printScan(out, s, *all, prevDconf == nil, notes)
 	}
 	if failed != "" {
 		return exitError{2, failed + " (snapshot not saved)"}
@@ -173,9 +184,21 @@ func failedCollectors(s *snapshot.Snapshot) string {
 	return strings.Join(msgs, "; ")
 }
 
+// origin says where a snapshot's install date came from first ("" if unknown:
+// snapshots from before v0.2.1 kept only the source of their own scan).
+func origin(b snapshot.Boundary) string {
+	if b.Origin != "" {
+		return b.Origin
+	}
+	if b.Source != "snapshot" {
+		return b.Source
+	}
+	return ""
+}
+
 // scan runs the collectors and builds a snapshot. The install boundary comes
-// from --install-date, else from the first saved snapshot (so it never moves),
-// else from the installer logs.
+// from --install-date, else from the newest saved snapshot (so it does not move
+// unless you move it), else from the installer logs.
 func scan(o scanOpts) (*snapshot.Snapshot, error) {
 	b, err := boundary(o)
 	if err != nil {
@@ -186,16 +209,25 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 		Version: snapshot.Version, HostprintVersion: currentVersion(), RulesVersion: etc.RulesVersion,
 		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion},
 		Host:          host, CreatedAt: time.Now().UTC(),
-		InstallBoundary: snapshot.Boundary{Time: b.Time.UTC(), Source: b.Source},
+		InstallBoundary: snapshot.Boundary{Time: b.Time.UTC(), Source: b.Source, Origin: b.Origin},
 		Collectors:      map[string]snapshot.Collector{},
 	}
 	res := etc.Collect(etc.Options{Root: o.root, Boundary: b})
 	s.Collectors[etc.Name] = snapshot.Collector{Available: res.Available, Error: res.Error}
 	s.Items = res.Items
-	ar := apt.Collect(apt.Options{Root: o.root, Boundary: b.Time, Frozen: frozenApt(o.dir)})
+	frozen, frozenAt := frozenApt(o.dir)
+	ar := apt.Collect(apt.Options{Root: o.root, Boundary: b.Time, Frozen: frozen, FrozenBoundary: frozenAt})
 	aptErr := ar.Error
 	if ar.Available && len(ar.Skipped) > 0 {
 		aptErr = "warning: skipped unreadable history files: " + strings.Join(ar.Skipped, "; ")
+	}
+	if ar.Available && ar.Redated > 0 {
+		n := fmt.Sprintf("Note: apt's history no longer reaches the install: %d packages from your first scan were re-dated against the new install date (%s).", ar.Redated, localTime(b.Time))
+		if aptErr != "" {
+			aptErr += "\n" + n
+		} else {
+			aptErr = n
+		}
 	}
 	s.Collectors[apt.Name] = snapshot.Collector{Available: ar.Available, Error: aptErr}
 	s.Items = append(s.Items, ar.Items...)
@@ -226,15 +258,16 @@ func collectDconf(o scanOpts, now time.Time) dconf.Result {
 	return dconf.Collect(opts)
 }
 
-// frozenApt returns the apt items of the first snapshot: their classification
-// survives the rotation of apt's history.
-func frozenApt(dir string) map[string]item.Item {
+// frozenApt returns the apt items of the first snapshot with apt, and that
+// snapshot's install date: their classification survives the rotation of apt's
+// history (re-dated by apt.Collect when the install date was changed since).
+func frozenApt(dir string) (map[string]item.Item, time.Time) {
 	if dir == "" {
-		return nil
+		return nil, time.Time{}
 	}
 	first, err := snapshot.OldestWith(dir, apt.Name)
 	if err != nil || first == nil {
-		return nil
+		return nil, time.Time{}
 	}
 	m := map[string]item.Item{}
 	for _, it := range first.Items {
@@ -242,27 +275,29 @@ func frozenApt(dir string) map[string]item.Item {
 			m[it.ID] = it
 		}
 	}
-	return m
+	return m, first.InstallBoundary.Time
 }
 
 func boundary(o scanOpts) (etc.Boundary, error) {
 	if o.installDate != "" {
 		if t, err := time.ParseInLocation("2006-01-02T15:04", o.installDate, time.Local); err == nil {
-			return etc.Boundary{Time: t, Source: "flag"}, nil
+			return etc.Boundary{Time: t, Source: "flag", Origin: "flag"}, nil
 		}
 		t, err := time.ParseInLocation("2006-01-02", o.installDate, time.Local)
 		if err != nil {
 			return etc.Boundary{}, exitError{1, "--install-date must be YYYY-MM-DD or YYYY-MM-DDTHH:MM"}
 		}
-		return etc.Boundary{Time: t.Add(24*time.Hour - time.Nanosecond), Source: "flag-day"}, nil
+		return etc.Boundary{Time: t.Add(24*time.Hour - time.Nanosecond), Source: "flag-day", Origin: "flag-day"}, nil
 	}
 	if o.dir != "" {
-		first, err := snapshot.Oldest(o.dir)
+		// the newest snapshot's date: every saved scan carries it forward, so a date
+		// given once with --install-date is kept
+		prev, err := snapshot.LatestBoundary(o.dir)
 		if err != nil {
 			return etc.Boundary{}, err
 		}
-		if first != nil && !first.InstallBoundary.Time.IsZero() {
-			return etc.Boundary{Time: first.InstallBoundary.Time, Source: "snapshot"}, nil
+		if prev != nil {
+			return etc.Boundary{Time: prev.InstallBoundary.Time, Source: "snapshot", Origin: origin(prev.InstallBoundary)}, nil
 		}
 	}
 	return etc.FindBoundary(o.root)
@@ -329,15 +364,16 @@ func cmdDiff(args []string, out io.Writer) error {
 	}
 	printDiff(out, a, b, r)
 	if hidden > 0 {
-		fmt.Fprintf(out, "\n(+ %d changes to app state, like window sizes or last folders, not listed — `hostprint diff --all` lists them)\n", hidden)
+		fmt.Fprintf(out, "\n(+ %d changes to app state or automatic switches, like window sizes or the day/night theme, not listed — `hostprint diff --all` lists them)\n", hidden)
 	}
 	return nil
 }
 
-// noise: dconf keys written by apps while you use them (app state, private).
+// noise: dconf keys written by apps while you use them (app state, private), and
+// settings an extension switches by itself (day/night theme).
 func noise(it *item.Item) bool {
-	return it == nil || (it.Source == dconf.Name && it.Class == item.ClassGenerated &&
-		(it.Reason == dconf.ReasonAppState || it.Reason == dconf.ReasonPrivate))
+	return it == nil || (it.Source == dconf.Name && ((it.Class == item.ClassGenerated &&
+		(it.Reason == dconf.ReasonAppState || it.Reason == dconf.ReasonPrivate)) || it.Meta["auto"] != ""))
 }
 
 // hideNoise drops changes where both sides are app state (an app that appears or
@@ -381,10 +417,12 @@ func writeJSON(out io.Writer, v any) error {
 
 // ---- text output ----
 
-func printScan(out io.Writer, s *snapshot.Snapshot, all, firstDconf bool) {
+func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
+
+func printScan(out io.Writer, s *snapshot.Snapshot, all, firstDconf bool, notes []string) {
 	fmt.Fprintf(out, "hostprint scan — %s · install finished %s (%s)\n",
-		s.CreatedAt.Local().Format("2006-01-02 15:04"), s.InstallBoundary.Time.Local().Format("2006-01-02 15:04:05"),
-		boundaryLabel(s.InstallBoundary.Source))
+		s.CreatedAt.Local().Format("2006-01-02 15:04"), localTime(s.InstallBoundary.Time),
+		boundaryLabel(s.InstallBoundary))
 	bySource := map[string][]item.Item{}
 	for _, it := range s.Items {
 		bySource[it.Source] = append(bySource[it.Source], it)
@@ -439,8 +477,11 @@ func printScan(out io.Writer, s *snapshot.Snapshot, all, firstDconf bool) {
 		}
 	}
 
-	if s.InstallBoundary.Source == "flag-day" {
+	if origin(s.InstallBoundary) == "flag-day" {
 		fmt.Fprintln(out, "\nNote: --install-date without a time counts the whole install day as \"the install\"; add THH:MM to be precise.")
+	}
+	for _, n := range notes {
+		fmt.Fprintln(out, "\n"+n)
 	}
 	if s.Path != "" {
 		fmt.Fprintf(out, "\nSnapshot saved: %s\n", s.Path)
@@ -560,6 +601,9 @@ func line(it item.Item) string {
 		if why := it.Meta["why"]; why != "" {
 			notes = append(notes, why)
 		}
+		if a := it.Meta["auto"]; a != "" {
+			notes = append(notes, a)
+		}
 		if it.Meta["default_uncertain"] != "" {
 			notes = append(notes, "default uncertain: it depends on the desktop")
 		}
@@ -587,16 +631,22 @@ func line(it item.Item) string {
 	return s
 }
 
-func boundaryLabel(src string) string {
-	switch src {
-	case "installer-logs":
-		return "from /var/log/installer"
-	case "snapshot":
-		return "kept from the first snapshot"
-	case "flag", "flag-day":
-		return "from --install-date"
+func boundaryLabel(b snapshot.Boundary) string {
+	from := map[string]string{
+		"installer-logs": "from /var/log/installer",
+		"flag":           "from --install-date",
+		"flag-day":       "from --install-date",
 	}
-	return src
+	if b.Source == "snapshot" {
+		if f := from[origin(b)]; f != "" {
+			return "kept from your last scan, " + f
+		}
+		return "kept from your last scan"
+	}
+	if f := from[b.Source]; f != "" {
+		return f
+	}
+	return b.Source
 }
 
 func printDiff(out io.Writer, a, b *snapshot.Snapshot, r diff.Result) {
@@ -611,6 +661,9 @@ func printDiff(out io.Writer, a, b *snapshot.Snapshot, r diff.Result) {
 		if len(r.NewCollectors) > 0 {
 			fmt.Fprintf(out, "\nNote: %s did not exist in the older snapshot: its items are not compared (run `hostprint scan` to save a new baseline).\n", strings.Join(r.NewCollectors, ", "))
 		}
+	}
+	if ab, bb := a.InstallBoundary.Time, b.InstallBoundary.Time; !ab.IsZero() && !bb.IsZero() && !ab.Equal(bb) {
+		fmt.Fprintf(out, "\nNote: the install date changed between these scans (%s → %s): files in /etc and packages may show as added, removed or reclassified because of it, not because of something you did.\n", localTime(ab), localTime(bb))
 	}
 	if r.Empty() {
 		fmt.Fprintln(out, "\nNo differences.")
@@ -764,7 +817,7 @@ func cmdSince(args []string, out io.Writer) error {
 	dr := collectDconf(o, time.Now())
 	if dr.Available {
 		for _, it := range dr.Items {
-			if it.When.IsZero() || it.When.Before(since) || (it.Class != item.ClassChanged && it.Class != item.ClassTool) {
+			if it.When.IsZero() || it.When.Before(since) || !sinceSetting(it) {
 				continue
 			}
 			what := it.Path()
@@ -802,6 +855,12 @@ func cmdSince(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "\n/etc: not available — %s\n", er.Error)
 	}
 	return nil
+}
+
+// sinceSetting reports whether a dconf item belongs in the timeline: a change of
+// yours or of a tool, but not a setting an extension switches by itself (day/night).
+func sinceSetting(it item.Item) bool {
+	return (it.Class == item.ClassChanged || it.Class == item.ClassTool) && it.Meta["auto"] == ""
 }
 
 func sinceLine(e sinceEvent) string {

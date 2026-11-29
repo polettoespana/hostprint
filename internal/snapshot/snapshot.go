@@ -21,7 +21,8 @@ const Version = 1
 // Boundary is when the install finished.
 type Boundary struct {
 	Time   time.Time `json:"time"`
-	Source string    `json:"source"`
+	Source string    `json:"source"`           // where this scan took it: installer-logs | flag | flag-day | snapshot
+	Origin string    `json:"origin,omitempty"` // where the date came from first: installer-logs | flag | flag-day ("" in old snapshots)
 }
 
 // Collector is the outcome of one collector in a scan.
@@ -178,6 +179,25 @@ func LatestWith(dir, collector string) (*Snapshot, error) {
 			continue // a corrupt snapshot must not wipe the dates kept in the older ones
 		}
 		if c, ok := s.Collectors[collector]; ok && c.Available {
+			return s, nil
+		}
+	}
+	return nil, nil
+}
+
+// LatestBoundary loads the newest readable snapshot in dir that has an install
+// boundary, or returns (nil, nil) if there is none. Unreadable files are skipped.
+func LatestBoundary(dir string) (*Snapshot, error) {
+	files, err := List(dir)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(files) - 1; i >= 0; i-- {
+		s, err := Load(files[i])
+		if err != nil {
+			continue
+		}
+		if !s.InstallBoundary.Time.IsZero() {
 			return s, nil
 		}
 	}

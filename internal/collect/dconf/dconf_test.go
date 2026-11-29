@@ -378,3 +378,80 @@ func TestFirstLogin(t *testing.T) {
 		}
 	}
 }
+
+// TestNightThemeSwitcher: color-scheme switched by the extension is "changed by an
+// extension" (auto) only while the extension is really active, for both its day and
+// its night value; otherwise the usual classification applies.
+func TestNightThemeSwitcher(t *testing.T) {
+	const uuid = "nightthemeswitcher@romainvigier.fr"
+	// folder: "home" (normal), "" (deleted), "schema-only" (deleted, but its schema installed system-wide)
+	build := func(t *testing.T, enabledDefault []string, folder string, db map[string]*gv.Value) string {
+		root := t.TempDir()
+		strs := func(ss []string) *gv.Value {
+			var vs []*gv.Value
+			for _, s := range ss {
+				vs = append(vs, gv.String(s))
+			}
+			return gv.Array("s", vs...)
+		}
+		nts := schemaDef{"org.gnome.shell.extensions.nightthemeswitcher.color-scheme", "/org/gnome/shell/extensions/nightthemeswitcher/color-scheme/", map[string][]byte{
+			"day": key(gv.String("default")), "night": key(gv.String("prefer-dark")),
+		}}
+		system := []schemaDef{
+			{"org.gnome.desktop.interface", "/org/gnome/desktop/interface/", map[string][]byte{"color-scheme": key(gv.String("default"))}},
+			{"org.gnome.shell", "/org/gnome/shell/", map[string][]byte{
+				"enabled-extensions":      key(strs(enabledDefault)),
+				"disabled-extensions":     key(strs(nil)),
+				"disable-user-extensions": key(gv.Bool(false)),
+			}},
+		}
+		if folder == "schema-only" {
+			system = append(system, nts)
+		}
+		writeSchemas(t, filepath.Join(root, "usr/share/glib-2.0/schemas"), system)
+		if folder == "home" {
+			writeSchemas(t, filepath.Join(root, home, ".local/share/gnome-shell/extensions", uuid, "schemas"), []schemaDef{nts})
+		}
+		session(t, root, "ubuntu", "ubuntu;GNOME")
+		writeDB(t, root, db)
+		return root
+	}
+	enabled := gv.Array("s", gv.String("other@example.org"), gv.String(uuid))
+	cs := "/org/gnome/desktop/interface/color-scheme"
+	cases := []struct {
+		name           string
+		enabledDefault []string
+		folder         string
+		db             map[string]*gv.Value
+		want           string // class/reason
+	}{
+		{"night value", nil, "home", map[string]*gv.Value{cs: gv.String("prefer-dark"), "/org/gnome/shell/enabled-extensions": enabled}, "tool/night-theme-switcher"},
+		{"day value", nil, "home", map[string]*gv.Value{cs: gv.String("default"), "/org/gnome/shell/enabled-extensions": enabled}, "tool/night-theme-switcher"},
+		{"custom night value", nil, "home", map[string]*gv.Value{cs: gv.String("prefer-light"), "/org/gnome/shell/enabled-extensions": enabled,
+			"/org/gnome/shell/extensions/nightthemeswitcher/color-scheme/night": gv.String("prefer-light")}, "tool/night-theme-switcher"},
+		{"value it never sets", nil, "home", map[string]*gv.Value{cs: gv.String("prefer-light"), "/org/gnome/shell/enabled-extensions": enabled}, "changed/"},
+		{"enabled by the schema default", []string{uuid}, "home", map[string]*gv.Value{cs: gv.String("prefer-dark")}, "tool/night-theme-switcher"},
+		{"not enabled", nil, "home", map[string]*gv.Value{cs: gv.String("prefer-dark")}, "changed/"},
+		{"disabled", nil, "home", map[string]*gv.Value{cs: gv.String("prefer-dark"), "/org/gnome/shell/enabled-extensions": enabled,
+			"/org/gnome/shell/disabled-extensions": gv.Array("s", gv.String(uuid))}, "changed/"},
+		{"user extensions off", nil, "home", map[string]*gv.Value{cs: gv.String("prefer-dark"), "/org/gnome/shell/enabled-extensions": enabled,
+			"/org/gnome/shell/disable-user-extensions": gv.Bool(true)}, "changed/"},
+		{"folder deleted", nil, "", map[string]*gv.Value{cs: gv.String("prefer-dark"), "/org/gnome/shell/enabled-extensions": enabled}, "changed/"},
+		{"folder deleted, schema left system-wide", nil, "schema-only", map[string]*gv.Value{cs: gv.String("prefer-dark"), "/org/gnome/shell/enabled-extensions": enabled}, "changed/"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := collect(t, Options{Root: build(t, c.enabledDefault, c.folder, c.db), Home: home})
+			it := m[cs]
+			if got := it.Class + "/" + it.Reason; got != c.want {
+				t.Fatalf("color-scheme = %s, want %s", got, c.want)
+			}
+			if auto := it.Meta["auto"] != ""; auto != strings.HasPrefix(c.want, "tool/") {
+				t.Errorf("auto = %v", auto)
+			}
+			if it.Meta["value"] == "" {
+				t.Errorf("value not kept: %+v", it)
+			}
+		})
+	}
+}
