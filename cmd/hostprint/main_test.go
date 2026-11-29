@@ -273,3 +273,48 @@ func TestAutoSwitchHidden(t *testing.T) {
 		t.Error("a change of yours must be in since")
 	}
 }
+
+// TestSnapCLI: the snap block of scan, diff (a new revision is not a change, a new
+// confinement is) and since (an install of yours).
+func TestSnapCLI(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	root := fakeRoot(t)
+	w := func(rel, content string) {
+		p := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w("var/lib/snapd/seed/seed.yaml", "snaps:\n  -\n    name: example-mail\n    channel: stable/ubuntu-26.04\n")
+	w("snap/example-app/1/meta/snap.yaml", "name: example-app\nversion: '1.0'\nbase: core24\napps:\n  example-app:\n    command: x\n")
+	if err := os.Symlink("1", filepath.Join(root, "snap/example-app/current")); err != nil {
+		t.Fatal(err)
+	}
+	// the snap folder is born now, after this install date
+	out, err := runCmd(t, "scan", "--root", root, "--install-date", "2020-01-01T00:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"== Apps (snap) ==", "Installed by you (1):", "example-app", "Removed by you (they came with the system) (1):", "example-mail", "channels unknown"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("scan lacks %q:\n%s", want, out)
+		}
+	}
+	// a new revision (version) is not a change
+	w("snap/example-app/1/meta/snap.yaml", "name: example-app\nversion: '2.0'\nbase: core24\napps:\n  example-app:\n    command: x\n")
+	out, _ = runCmd(t, "diff", "--root", root)
+	if strings.Contains(out, "example-app") {
+		t.Fatalf("a new version shows in diff:\n%s", out)
+	}
+	// a new confinement is
+	w("snap/example-app/1/meta/snap.yaml", "name: example-app\nversion: '2.0'\nbase: core24\nconfinement: classic\napps:\n  example-app:\n    command: x\n")
+	out, _ = runCmd(t, "diff", "--root", root)
+	if !strings.Contains(out, "example-app") {
+		t.Fatalf("a confinement change is missing from diff:\n%s", out)
+	}
+	out, _ = runCmd(t, "since", "1d", "--root", root)
+	if !strings.Contains(out, "installed snap example-app") {
+		t.Fatalf("since lacks the snap install:\n%s", out)
+	}
+}

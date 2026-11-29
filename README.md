@@ -2,12 +2,12 @@
 
 **Everything you changed on your computer, without having to remember it.**
 
-hostprint compares your machine with a fresh install of its system and lists what you changed: the packages you
-installed and removed, the system configuration files you created or edited, the desktop settings you touched, and
-when. It finds them on its own, from the records your system already keeps. You don't write a list of files to
+hostprint compares your machine with a fresh install of its system and lists what you changed: the packages and apps
+you installed and removed, the system configuration files you created or edited, the desktop settings you touched,
+and when. It finds them on its own, from the records your system already keeps. You don't write a list of files to
 track.
 
-> **Status: early release (v0.2).** It works on Ubuntu (developed and tested on Ubuntu 26.04 with GNOME), on 64-bit
+> **Status: early release (v0.3).** It works on Ubuntu (developed and tested on Ubuntu 26.04 with GNOME), on 64-bit
 > PCs (amd64) and ARM (arm64). Other Linux distributions and macOS will follow.
 
 ## Why
@@ -22,9 +22,10 @@ something. hostprint doesn't ask: it reads what the system already records.
 |---|---|---|
 | Files in `/etc` | files you created or edited after the install | the package database (dpkg file lists and checksums, ucf), the install date |
 | Packages (apt) | packages you installed, default packages you removed | apt's history and its "installed automatically" marks |
+| Apps (snap) | snaps you installed, with their channel; default snaps you removed | the snaps your system was installed with (the seed), and when each snap was first installed |
 | Desktop settings (dconf / GNOME) | settings you changed | the GSettings defaults of your desktop (including Ubuntu's own) |
 
-Not covered yet: snaps, Flatpak, systemd services you enabled, files in your home directory, `/usr/local`, GNOME
+Not covered yet: Flatpak, systemd services you enabled, files in your home directory, `/usr/local`, GNOME
 extensions installed by hand, apt repositories and keys. They are planned, one at a time.
 
 ## Privacy
@@ -83,7 +84,7 @@ Also on [hostprint.online/docs](https://hostprint.online/docs/).
 
 ## Roadmap
 
-More sources one at a time (snaps and Flatpak, systemd services, home files, `/usr/local`, GNOME extensions, apt
+More sources one at a time (Flatpak, systemd services, home files, `/usr/local`, GNOME extensions, apt
 repositories), output a non-expert can read, a snap or apt package, `hostprint export` (a script that redoes your
 changes on a new machine), then other Linux distributions and macOS.
 

@@ -19,6 +19,7 @@ import (
 	"github.com/polettoespana/hostprint/internal/collect/apt"
 	"github.com/polettoespana/hostprint/internal/collect/dconf"
 	"github.com/polettoespana/hostprint/internal/collect/etc"
+	"github.com/polettoespana/hostprint/internal/collect/snap"
 	"github.com/polettoespana/hostprint/internal/diff"
 	"github.com/polettoespana/hostprint/internal/dpkg"
 	"github.com/polettoespana/hostprint/internal/item"
@@ -207,7 +208,7 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 	host, _ := os.Hostname()
 	s := &snapshot.Snapshot{
 		Version: snapshot.Version, HostprintVersion: currentVersion(), RulesVersion: etc.RulesVersion,
-		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion},
+		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion, snap.Name: snap.RulesVersion},
 		Host:          host, CreatedAt: time.Now().UTC(),
 		InstallBoundary: snapshot.Boundary{Time: b.Time.UTC(), Source: b.Source, Origin: b.Origin},
 		Collectors:      map[string]snapshot.Collector{},
@@ -231,6 +232,9 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 	}
 	s.Collectors[apt.Name] = snapshot.Collector{Available: ar.Available, Error: aptErr}
 	s.Items = append(s.Items, ar.Items...)
+	sr := collectSnap(o, b.Time)
+	s.Collectors[snap.Name] = snapshot.Collector{Available: sr.Available, Error: sr.Error}
+	s.Items = append(s.Items, sr.Items...)
 	dr := collectDconf(o, s.CreatedAt)
 	s.Collectors[dconf.Name] = snapshot.Collector{Available: dr.Available, Error: dr.Error}
 	s.Items = append(s.Items, dr.Items...)
@@ -238,6 +242,23 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 		s.Items = []item.Item{}
 	}
 	return s, nil
+}
+
+// collectSnap lists the snaps; the previous snapshot with snap keeps the
+// channels when snapd is not running.
+func collectSnap(o scanOpts, boundary time.Time) snap.Result {
+	opts := snap.Options{Root: o.root, Boundary: boundary}
+	if o.dir != "" {
+		if prev, err := snapshot.LatestWith(o.dir, snap.Name); err == nil && prev != nil {
+			opts.Previous = map[string]item.Item{}
+			for _, it := range prev.Items {
+				if it.Source == snap.Name {
+					opts.Previous[it.ID] = it
+				}
+			}
+		}
+	}
+	return snap.Collect(opts)
 }
 
 // collectDconf scans the desktop settings; the previous snapshot with dconf
@@ -460,6 +481,39 @@ func printScan(out io.Writer, s *snapshot.Snapshot, all, firstDconf bool, notes 
 		section(out, "Removed, origin unknown (the apt history does not reach the install)", groups[item.ClassUnknown])
 		generatedLine(out, "From the install", groups[item.ClassGenerated], all, false)
 	}
+	fmt.Fprintln(out, "\n== Apps (snap) ==")
+	if c := s.Collectors[snap.Name]; !c.Available {
+		fmt.Fprintf(out, "not available — %s\n", c.Error)
+	} else {
+		if c.Error != "" {
+			fmt.Fprintln(out, "Note: "+c.Error)
+		}
+		var installed, channel, removed, fromInstall, system []item.Item
+		for _, it := range bySource[snap.Name] {
+			switch {
+			case it.Class == item.ClassChanged && it.State == item.StateAbsent:
+				removed = append(removed, it)
+			case it.Class == item.ClassChanged && it.Meta["seeded"] == "1":
+				channel = append(channel, it)
+			case it.Class == item.ClassChanged:
+				installed = append(installed, it)
+			case it.Reason == snap.ReasonInstall:
+				fromInstall = append(fromInstall, it)
+			default:
+				system = append(system, it)
+			}
+		}
+		section(out, "Installed by you", installed)
+		section(out, "Came with the system, channel changed by you (stable → beta, edge…)", channel)
+		section(out, "Removed by you (they came with the system)", removed)
+		if all {
+			section(out, "From the install", fromInstall)
+			section(out, "System and dependencies (bases, runtimes)", system)
+		} else if len(fromInstall)+len(system) > 0 {
+			fmt.Fprintf(out, "\nFrom the install: %d · system and dependencies: %d (bases, runtimes) — `hostprint scan --all` lists them\n", len(fromInstall), len(system))
+		}
+	}
+
 	fmt.Fprintln(out, "\n== Desktop settings (dconf) ==")
 	if c := s.Collectors[dconf.Name]; !c.Available {
 		fmt.Fprintf(out, "not available — %s\n", c.Error)
@@ -570,6 +624,32 @@ func line(it item.Item) string {
 		} else {
 			notes = append(notes, "managed by "+it.Meta["manager"])
 		}
+	}
+	if it.Kind == snap.Kind {
+		var sn []string
+		if ch := it.Meta["channel"]; ch != "" && it.State != item.StateAbsent {
+			sn = append(sn, ch)
+		}
+		if c := it.Meta["confinement"]; c == "classic" || c == "devmode" {
+			sn = append(sn, c)
+		}
+		if it.Meta["disabled"] == "1" {
+			sn = append(sn, "disabled")
+		}
+		if n := it.Meta["note"]; n != "" {
+			sn = append(sn, n)
+		}
+		if it.WhenSource == "revision" {
+			sn = append(sn, "date of the last update")
+		}
+		if it.Reason != "" {
+			sn = append(sn, it.Reason)
+		}
+		s := fmt.Sprintf("%s   %-10s %s", date, it.State, it.Path())
+		if len(sn) > 0 {
+			s += "  (" + strings.Join(sn, ", ") + ")"
+		}
+		return s
 	}
 	if it.Kind == apt.KindPackage {
 		if h := it.Meta["how"]; h != "" {
@@ -814,6 +894,16 @@ func cmdSince(args []string, out io.Writer) error {
 			events = append(events, sinceEvent{At: it.When, Source: etc.Name, Kind: it.State + "/" + it.Class, What: []string{it.Path()}})
 		}
 	}
+	sr := collectSnap(o, b.Time)
+	if sr.Available {
+		for _, it := range sr.Items {
+			// installs of yours, dated by the folder's birth (a fallback date is a refresh, not an install)
+			if it.Class != item.ClassChanged || it.State != item.StatePresent || it.WhenSource != "birth" || it.Meta["seeded"] == "1" || it.When.Before(since) {
+				continue
+			}
+			events = append(events, sinceEvent{At: it.When, Source: snap.Name, Kind: "snap-installed", What: []string{it.Path()}})
+		}
+	}
 	dr := collectDconf(o, time.Now())
 	if dr.Available {
 		for _, it := range dr.Items {
@@ -868,6 +958,8 @@ func sinceLine(e sinceEvent) string {
 	switch e.Kind {
 	case "installed":
 		s = "installed " + strings.Join(e.What, " ")
+	case "snap-installed":
+		s = "installed snap " + strings.Join(e.What, " ")
 	case "removed":
 		s = "removed " + strings.Join(e.What, " ")
 	case "upgraded":

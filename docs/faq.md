@@ -15,6 +15,10 @@ belong to your user, and with sudo hostprint would look at root's instead.
 No. hostprint never uses the network. It reads files on your machine and writes its snapshots to your home folder,
 nothing else.
 
+It also asks snapd, the service that manages snaps, which channel each snap follows. That happens on a local
+socket, on your machine, and only when snapd is already running. snapd itself goes online for its own updates, as it
+always does; hostprint never makes it.
+
 Only the install script uses the network, once: it downloads from hostprint.online (the script) and from GitHub (the
 release). Like any download, both see your IP address.
 
@@ -46,6 +50,7 @@ A snapshot is a JSON file in your home folder, readable only by you. It holds:
 - the name of the computer and when the scan ran;
 - for each file: its path, a hash, its size, owner, permissions and dates, never the content;
 - for packages: the name, version, and when and how they were installed or removed;
+- for snaps: the name, version, revision, channel, confinement, and when it was first installed;
 - for desktop settings: the keys written in your settings database, with their values. App state (window sizes,
   last folders) keeps only a hash.
 
@@ -54,8 +59,8 @@ counted. Anything that looks like a secret gets no hash and no value: it is list
 
 ## Why isn't my change listed?
 
-hostprint reads one source at a time, and today it covers files in `/etc`, apt packages and GNOME desktop settings.
-It does not see yet: snaps, Flatpak, systemd services you enabled, files in your home folder, `/usr/local`, GNOME
+hostprint reads one source at a time, and today it covers files in `/etc`, apt packages, snaps and GNOME desktop
+settings. It does not see yet: Flatpak, systemd services you enabled, files in your home folder, `/usr/local`, GNOME
 extensions installed by hand, apt repositories and keys. They are coming, one at a time.
 
 Within those sources, some things are counted rather than listed. Try `hostprint scan --all`.

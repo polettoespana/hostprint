@@ -118,13 +118,43 @@ Installed by you (17):
   2026-10-01   present    build-essential  (apt install)
 
 Removed by you (they came with the system) (5):
-  2026-10-02   absent     thunderbird  (apt remove)
+  2026-10-02   absent     gnome-mahjongg  (apt remove)
 
 From the install: 1650 — `hostprint scan --all` lists them
 ```
 
 Packages pulled in automatically as dependencies are not listed under "Installed by you": only the ones you asked
 for.
+
+### Apps (snap)
+
+```
+== Apps (snap) ==
+
+Installed by you (3):
+  2026-10-04   present    localsend  (latest/stable)
+  2026-10-09   present    code  (latest/stable, classic)
+  2026-10-15   present    bitwarden  (latest/stable)
+
+Removed by you (they came with the system) (1):
+               absent     thunderbird
+
+From the install: 10 · system and dependencies: 9 (bases, runtimes) — `hostprint scan --all` lists them
+```
+
+On Ubuntu most desktop apps are snaps: Firefox, Thunderbird, the App Center and what you install from it. hostprint
+compares them with the list of snaps your system was installed with.
+
+- **Installed by you**: with the channel it follows (`latest/stable`, or a beta you chose), and `classic` when it
+  needs `--classic` to install. The date is when you first installed it, not its last update.
+- **Removed by you**: a snap that came with the system and is gone.
+- **Came with the system, channel changed by you**: a default snap you moved to beta, edge or candidate.
+- **From the install** and **system and dependencies** are counted: the snaps that came with the system, the
+  bases (`core22`, `core24`…) and the runtimes an app pulled in by itself (`gnome-46-2404`, `mesa-2404`…).
+  `--all` lists them.
+
+To read the channels, hostprint asks snapd on its local socket, on the machine, only if snapd is already running.
+Otherwise it keeps the channels of your last scan.
 
 ### Desktop settings (dconf)
 
@@ -212,8 +242,8 @@ hostprint since 2026-10-13 18:30
 2026-10-17 09:05  upgraded 6 packages
 ```
 
-`since` takes a date (`2026-10-01`), `today`, `yesterday` or a number of days (`7d`). Packages and files carry their
-own dates. Desktop settings are dated between the two scans that saw them change.
+`since` takes a date (`2026-10-01`), `today`, `yesterday` or a number of days (`7d`). Packages, snaps and files carry
+their own dates. Desktop settings are dated between the two scans that saw them change.
 
 ## All commands
 
