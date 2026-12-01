@@ -63,7 +63,7 @@ hostprint reads one source at a time, and today it covers files in `/etc`, apt p
 and GNOME desktop settings. It does not see yet: Flatpak, files in your home folder, `/usr/local`, GNOME
 extensions installed by hand, apt repositories and keys. They are coming, one at a time.
 
-Within those sources, some things are counted rather than listed. Try `hostprint scan --all`.
+Within those sources, some things are counted rather than listed. Try `hostprint show --all`.
 
 ## Does it show which services are running?
 
@@ -87,7 +87,7 @@ Four common reasons:
   Theme Switcher. They are listed under "Changed by an extension or app", and their day/night switches are left out of
   `diff` (unless `--all`) and `since`.
 
-`hostprint scan --all` lists them all.
+`hostprint show dconf --all` lists them all.
 
 ## The install date is wrong or missing
 

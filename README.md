@@ -65,18 +65,19 @@ hostprint scan
 ```
 
 ```
-== Packages (apt) ==
-
-Installed by you (17):
-  2026-10-01   present    build-essential  (apt install)
-  …
+Files in /etc             3 changed by you · 2 changed with a tool
+Packages (apt)            12 installed · 4 removed
+Apps (snap)               3 installed · 1 removed
+Services (systemd)        2 turned on · 1 turned off · 2 unit files
+Desktop settings (dconf)  24 changed by you
 ```
 
-Then `hostprint diff` shows what changed since your last scan, and `hostprint since 7d` gives a timeline.
+`hostprint show` lists the details (or `hostprint show apt`, one source at a time). Then `hostprint diff` shows what
+changed since your last scan, and `hostprint since 7d` gives a timeline.
 
 ## Documentation
 
-- [Quick start](docs/quick-start.md): install, the first scan and how to read it, snapshots, `diff`, `since`, all
+- [Quick start](docs/quick-start.md): install, the first scan and its details (`show`), snapshots, `diff`, `since`, all
   commands and options.
 - [FAQ](docs/faq.md): root, privacy, the install script, updating, missing changes, install date, dates, other
   systems, uninstalling.

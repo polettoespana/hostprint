@@ -10,31 +10,16 @@ import (
 
 	"github.com/polettoespana/hostprint/internal/collect/systemd"
 	"github.com/polettoespana/hostprint/internal/item"
-	"github.com/polettoespana/hostprint/internal/snapshot"
 )
 
-// printServices writes the "Services (systemd)" block: one line per unit, not per link
-// (turning cups off removes four links; it is one change).
-func printServices(out io.Writer, s *snapshot.Snapshot, items []item.Item, all bool) {
-	fmt.Fprintln(out, "\n== Services (systemd) ==")
-	c, ok := s.Collectors[systemd.Name]
-	if !ok {
-		return
-	}
-	if !c.Available {
-		fmt.Fprintf(out, "not available — %s\n", c.Error)
-		return
-	}
-	if c.Error != "" {
-		fmt.Fprintln(out, "Note: "+c.Error)
-	}
-	var on, off, masked, files, unknown, gen []item.Item
+// systemdGroups: one line per unit, not per link (turning cups off removes four links; it is one change).
+func systemdGroups(items []item.Item) []group {
+	var on, off, masked, files, unknown []item.Item
 	for _, it := range items {
 		switch {
 		case it.Class == item.ClassUnknown:
 			unknown = append(unknown, it)
 		case it.Class != item.ClassChanged:
-			gen = append(gen, it)
 		case it.Kind == systemd.KindFile:
 			files = append(files, it)
 		case it.State == item.StateAbsent:
@@ -45,18 +30,39 @@ func printServices(out io.Writer, s *snapshot.Snapshot, items []item.Item, all b
 			on = append(on, it)
 		}
 	}
-	unitSection(out, "Turned on by you", on)
-	unitSection(out, "Turned off (their package had turned them on)", off)
-	unitSection(out, "Masked by you (they cannot start)", masked)
-	if len(files) > 0 {
-		fmt.Fprintf(out, "\nUnit files and drop-ins you added (%d; the ones in /etc are also under \"Files in /etc\"):\n", len(files))
-		for _, it := range files {
-			fmt.Fprintf(out, "  %s\n", serviceFileLine(it))
+	units := func(title, short string, its []item.Item) group {
+		return group{title: title, short: short, items: its, n: countUnits(its),
+			print: func(out io.Writer, g group, v view) { unitSection(out, g.title, g.items) }}
+	}
+	return []group{
+		units("Turned on by you", "turned on", on),
+		units("Turned off (their package had turned them on)", "turned off", off),
+		units("Masked by you (they cannot start)", "masked", masked),
+		{title: "Unit files and drop-ins you added", short: "unit files", items: files, n: len(files), print: printServiceFiles},
+		plainGroup("Not readable", "not readable", unknown),
+	}
+}
+
+func printServiceFiles(out io.Writer, g group, v view) {
+	if len(g.items) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "\nUnit files and drop-ins you added (%d; the ones in /etc are also under \"Files in /etc\"):\n", len(g.items))
+	for _, it := range g.items {
+		fmt.Fprintf(out, "  %s\n", serviceFileLine(it))
+	}
+}
+
+// systemdRest: what is not yours, counted (or listed with --all), and the reminder that the running state is not read.
+func systemdRest(out io.Writer, items []item.Item, v view) {
+	var gen []item.Item
+	for _, it := range items {
+		if it.Class != item.ClassChanged && it.Class != item.ClassUnknown {
+			gen = append(gen, it)
 		}
 	}
-	section(out, "Not readable", unknown)
 	if len(gen) > 0 {
-		if all {
+		if v.all {
 			fmt.Fprintf(out, "\nNot changed by you (%d):\n", len(gen))
 			for _, it := range gen {
 				l := serviceFileLine(it)
@@ -66,7 +72,7 @@ func printServices(out io.Writer, s *snapshot.Snapshot, items []item.Item, all b
 				fmt.Fprintf(out, "  %s  (%s)\n", l, serviceReason(it.Reason))
 			}
 		} else {
-			fmt.Fprintf(out, "\nNot changed by you: %d links and files (%s) — `hostprint scan --all` lists them\n", len(gen), serviceReasonCounts(gen))
+			fmt.Fprintf(out, "\nNot changed by you: %d links and files (%s) — %s\n", len(gen), serviceReasonCounts(gen), v.hint("systemd"))
 		}
 	}
 	fmt.Fprintln(out, "\nOnly what is set on disk is read: whether a service is running right now is not checked.")
@@ -85,7 +91,7 @@ func unitSection(out io.Writer, title string, items []item.Item) {
 	byKey := map[string]*unit{}
 	var order []string
 	for _, it := range items {
-		key := it.Meta["scope"] + "\x00" + it.Meta["unit"]
+		key := unitKey(it)
 		u := byKey[key]
 		if u == nil {
 			u = &unit{name: it.Meta["unit"], scope: it.Meta["scope"]}

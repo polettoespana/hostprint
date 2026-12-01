@@ -62,7 +62,8 @@ func documentedCommands(t *testing.T) map[string][]string {
 }
 
 // argsOf turns a documented line into real arguments: placeholders become
-// sample values, optional positionals ([A] [B]) are dropped.
+// sample values, optional positionals ([A] [B]) are dropped, alternatives
+// (a|b|c, outside <…>) become their first choice.
 func argsOf(line string) []string {
 	var args []string
 	prevFlag := false
@@ -72,8 +73,12 @@ func argsOf(line string) []string {
 		switch {
 		case tok == "" || tok == "…" || tok == "A" || tok == "B":
 			continue
+		case strings.HasPrefix(raw, "<") && len(args) > 0 && args[0] == "show":
+			tok = "apt" // <source>
 		case strings.HasPrefix(raw, "<"):
 			tok = "7d"
+		case strings.Contains(tok, "|"):
+			tok = strings.SplitN(tok, "|", 2)[0]
 		case prevFlag && strings.Contains(tok, "YYYY"):
 			tok = "2026-10-01"
 		}
@@ -101,6 +106,7 @@ func TestDocsMatchCLI(t *testing.T) {
 			}
 			_, err := runCmd(t, args...)
 			if err != nil && (strings.HasPrefix(err.Error(), "usage:") || strings.HasPrefix(err.Error(), "unknown command") ||
+				strings.HasPrefix(err.Error(), "unknown source") ||
 				strings.HasPrefix(err.Error(), "--install-date must")) {
 				t.Errorf("%s: %q: %v", filepath.Base(file), l, err)
 			}
@@ -117,6 +123,9 @@ func TestArgsOf(t *testing.T) {
 		"hostprint diff [A] [B] [--all] [--json]":                                         "diff --all --json",
 		"hostprint since <YYYY-MM-DD|today|yesterday|Nd> [--json]":                        "since 7d --json",
 		"hostprint scan --install-date 2026-10-01T09:15":                                  "scan --install-date 2026-10-01T09:15",
+		"hostprint scan [--details|--all|--json] [--no-save]":                             "scan --details --no-save",
+		"hostprint show [etc|apt|snap|systemd|dconf] [--all]":                             "show etc --all",
+		"hostprint show <source> --all":                                                   "show apt --all",
 	}
 	for in, want := range cases {
 		if got := strings.Join(argsOf(in), " "); got != want {

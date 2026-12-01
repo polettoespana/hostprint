@@ -52,15 +52,19 @@ func TestDconfScanDiffSince(t *testing.T) {
 	root := dconfRoot(t)
 	args := func(a ...string) []string { return append(a, "--root", root, "--home", testHome) }
 
-	out, err := runCmd(t, args("scan")...)
+	out, err := runCmd(t, args("scan", "--details")...)
 	if err != nil {
 		t.Fatalf("scan: %v\n%s", err, out)
 	}
 	for _, want := range []string{"== Desktop settings (dconf) ==", "/org/gnome/desktop/interface/gtk-theme = 'Yaru-dark'",
-		"app state (window sizes, last folders…) 1", "dconf keeps no dates"} {
+		"app state (window sizes, last folders…) 1", "dconf keeps no dates", "`hostprint show dconf --all` lists them"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("scan output lacks %q:\n%s", want, out)
 		}
+	}
+	// an unsaved scan points to itself, never to `show` (the saved scan is another one)
+	if out, _ := runCmd(t, args("scan", "--no-save", "--details")...); !strings.Contains(out, "`hostprint scan --no-save --all` lists them") || strings.Contains(out, "hostprint show") {
+		t.Errorf("unsaved scan hints:\n%s", out)
 	}
 	// the user changes the theme; an app changes its window width
 	writeUserDB(t, root, "Adwaita", 900)

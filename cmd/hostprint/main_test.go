@@ -53,8 +53,16 @@ func TestScanAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scan: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "Changed by you (1)") || !strings.Contains(out, "/etc/example/local.conf") || !strings.Contains(out, "Snapshot saved") {
-		t.Fatalf("scan output:\n%s", out)
+	// the default output is the summary: one line per source, then where the scan was saved
+	if !strings.Contains(out, "1 changed by you") || strings.Contains(out, "/etc/example/local.conf") ||
+		!strings.Contains(out, "Saved: ") || !strings.Contains(out, "Details: hostprint show") || strings.Contains(out, "\x1b[") {
+		t.Fatalf("scan summary:\n%s", out)
+	}
+	// the detail comes from the saved scan
+	out, err = runCmd(t, "show", "etc", "--root", root)
+	if err != nil || !strings.Contains(out, "Changed by you (1)") || !strings.Contains(out, "/etc/example/local.conf") ||
+		strings.Contains(out, "== Packages") {
+		t.Fatalf("show etc: %v\n%s", err, out)
 	}
 	out, err = runCmd(t, "diff", "--root", root)
 	if err != nil || !strings.Contains(out, "No differences") {
@@ -74,9 +82,17 @@ func TestScanAndDiff(t *testing.T) {
 	}
 	// the boundary is kept from the snapshots even if the installer logs move
 	os.Chtimes(filepath.Join(root, "var/log/installer/installer-journal.txt"), time.Now().Add(10*time.Hour), time.Now().Add(10*time.Hour))
-	out, _ = runCmd(t, "scan", "--root", root, "--no-save")
+	out, _ = runCmd(t, "scan", "--root", root, "--no-save", "--details")
 	if !strings.Contains(out, "kept from your last scan, from /var/log/installer") || !strings.Contains(out, "/etc/example/local.conf") {
 		t.Fatalf("boundary not kept:\n%s", out)
+	}
+	// an unsaved scan never points to `show` (it would show the older saved scan)
+	if strings.Contains(out, "hostprint show") {
+		t.Fatalf("hints of an unsaved scan:\n%s", out)
+	}
+	out, _ = runCmd(t, "scan", "--root", root, "--no-save")
+	if !strings.Contains(out, "Not saved (--no-save)") || !strings.Contains(out, "hostprint scan --no-save --details") {
+		t.Fatalf("--no-save summary:\n%s", out)
 	}
 }
 
@@ -293,6 +309,13 @@ func TestSnapCLI(t *testing.T) {
 	}
 	// the snap folder is born now, after this install date
 	out, err := runCmd(t, "scan", "--root", root, "--install-date", "2020-01-01T00:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "1 installed · 1 removed · see the note below") || !strings.Contains(out, "Note — Apps (snap): channels unknown") {
+		t.Fatalf("snap summary:\n%s", out)
+	}
+	out, err = runCmd(t, "show", "snap")
 	if err != nil {
 		t.Fatal(err)
 	}
