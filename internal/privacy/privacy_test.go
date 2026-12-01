@@ -30,7 +30,8 @@ var (
 )
 
 // allowed e-mail addresses and domains (the publisher, examples, distro maintainers),
-// and GNOME extension UUIDs, which have the shape of an address but name a public extension.
+// GNOME extension UUIDs, which have the shape of an address but name a public extension,
+// and systemd template instances (getty@tty1.service).
 var (
 	allowedEmails = map[string]bool{
 		"info@poletto.es":                    true,
@@ -45,6 +46,11 @@ func emailAllowed(addr string) bool {
 		return true
 	}
 	_, dom, _ := strings.Cut(addr, "@")
+	for _, t := range []string{".service", ".socket", ".timer", ".path", ".mount", ".target", ".slice"} {
+		if strings.HasSuffix(dom, t) {
+			return true // a systemd unit instance, not an address
+		}
+	}
 	for _, d := range allowedDomains {
 		if dom == d || strings.HasSuffix(dom, "."+d) {
 			return true
@@ -210,7 +216,7 @@ func TestRules(t *testing.T) {
 	// built at run time, so this file does not trip its own check
 	bad := []string{"/home/" + "alice/x", "bob" + "@" + "gmail.com", "Requested-By: " + "alice (1000)", "-home" + "-alice-Sites"}
 	good := []string{"/home/user/.config", "info@poletto.es", "Maintainer: X <ubuntu-devel-discuss@lists.ubuntu.com>",
-		"<hmh@debian.org>", "maintainer@example.org", "Requested-By: user (1000)", "github.com/polettoespana/hostprint"}
+		"<hmh@debian.org>", "maintainer@example.org", "getty@tty1.service", "Requested-By: user (1000)", "github.com/polettoespana/hostprint"}
 	for _, s := range bad {
 		if len(genericHits(s)) == 0 {
 			t.Errorf("not caught: %q", s)

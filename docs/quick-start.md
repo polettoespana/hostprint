@@ -156,6 +156,42 @@ compares them with the list of snaps your system was installed with.
 To read the channels, hostprint asks snapd on its local socket, on the machine, only if snapd is already running.
 Otherwise it keeps the channels of your last scan.
 
+### Services (systemd)
+
+```
+== Services (systemd) ==
+
+Turned on by you (2):
+  2026-10-21   backup.timer  (on its schedule)
+  2026-10-25   sync.service  (your user; at login)
+
+Turned off (their package had turned them on) (1):
+               cups-browsed.service  (it used to start at boot; date unknown)
+
+Unit files and drop-ins you added (2; the ones in /etc are also under "Files in /etc"):
+  2026-10-21   /etc/systemd/system/backup.timer
+  2026-10-25   ~/.config/systemd/user/sync.service
+
+Not changed by you: 280 links and files (turned on by their packages 150, snapd 100, from the install 30) — `hostprint scan --all` lists them
+
+Only what is set on disk is read: whether a service is running right now is not checked.
+```
+
+These are the services you set up: the ones you turned on (`systemctl enable`), turned off (`systemctl disable`) or
+masked (`systemctl mask`), for the whole system and for your user, and the unit files and drop-ins you added
+(`systemctl edit` writes a drop-in).
+
+- **Turned on by you**: with where it starts: at boot, at login (your user's services) or with another service.
+  The date is when you turned it on.
+- **Turned off**: a service its package had turned on and that is off now. There is no date: turning a service
+  off leaves nothing behind to date.
+- **Unit files and drop-ins you added**: the ones in `/etc` are also listed under "Files in /etc".
+- **Not changed by you** is counted: what the packages turned on, what snapd writes for each snap, what came with
+  the install.
+
+Only the configuration on disk is read, not whether a service is running now: see the
+[FAQ](faq.md#does-it-show-which-services-are-running).
+
 ### Desktop settings (dconf)
 
 ```

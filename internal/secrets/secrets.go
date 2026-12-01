@@ -30,11 +30,12 @@ var paths = []string{
 var contents = []*regexp.Regexp{
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
 	regexp.MustCompile(`(?i)(password|passwd|psk|secret|token|api[_-]?key)["']?\s*[:=]`),
-	regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^/\s:@]+:[^@\s/]+@`),                     // credentials in a URL
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),                                        // AWS access key
-	regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,})`), // GitHub
-	regexp.MustCompile(`\b[sr]k_live_[0-9A-Za-z]{20,}`),                               // Stripe
-	regexp.MustCompile(`\bsbp_[0-9a-f]{40}\b`),                                        // Supabase
+	regexp.MustCompile(`(?i)--[a-z0-9-]*(password|passwd|secret|token|api[_-]?key|auth[_-]?key)[ =]\S`), // command-line flag (ExecStart=… --token <value>)
+	regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^/\s:@]+:[^@\s/]+@`),                                       // credentials in a URL
+	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),                                                          // AWS access key
+	regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,})`),                   // GitHub
+	regexp.MustCompile(`\b[sr]k_live_[0-9A-Za-z]{20,}`),                                                 // Stripe
+	regexp.MustCompile(`\bsbp_[0-9a-f]{40}\b`),                                                          // Supabase
 }
 
 // ByName reports why rel (relative to the scanned root) looks like a secret

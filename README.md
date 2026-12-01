@@ -23,9 +23,10 @@ something. hostprint doesn't ask: it reads what the system already records.
 | Files in `/etc` | files you created or edited after the install | the package database (dpkg file lists and checksums, ucf), the install date |
 | Packages (apt) | packages you installed, default packages you removed | apt's history and its "installed automatically" marks |
 | Apps (snap) | snaps you installed, with their channel; default snaps you removed | the snaps your system was installed with (the seed), and when each snap was first installed |
+| Services (systemd) | services you turned on, turned off or masked; unit files and drop-ins you added | what the packages turned on (deb-systemd-helper's records), the presets, the install date |
 | Desktop settings (dconf / GNOME) | settings you changed | the GSettings defaults of your desktop (including Ubuntu's own) |
 
-Not covered yet: Flatpak, systemd services you enabled, files in your home directory, `/usr/local`, GNOME
+Not covered yet: Flatpak, files in your home directory (other than settings and your systemd units), `/usr/local`, GNOME
 extensions installed by hand, apt repositories and keys. They are planned, one at a time.
 
 ## Privacy
@@ -84,7 +85,7 @@ Also on [hostprint.online/docs](https://hostprint.online/docs/).
 
 ## Roadmap
 
-More sources one at a time (Flatpak, systemd services, home files, `/usr/local`, GNOME extensions, apt
+More sources one at a time (Flatpak, home files, `/usr/local`, GNOME extensions, apt
 repositories), output a non-expert can read, a snap or apt package, `hostprint export` (a script that redoes your
 changes on a new machine), then other Linux distributions and macOS.
 

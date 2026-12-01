@@ -1,7 +1,7 @@
 # FAQ
 
-Short answers to common questions: root, privacy, the install script, updating, changes that are not listed, the
-install date, dates, other systems, uninstalling. To get started, see the [quick start](quick-start.md).
+Short answers to common questions: root, privacy, the install script, updating, running services, changes that
+are not listed, the install date, dates, other systems, uninstalling. To get started, see the [quick start](quick-start.md).
 
 ## Does it need root?
 
@@ -59,11 +59,20 @@ counted. Anything that looks like a secret gets no hash and no value: it is list
 
 ## Why isn't my change listed?
 
-hostprint reads one source at a time, and today it covers files in `/etc`, apt packages, snaps and GNOME desktop
-settings. It does not see yet: Flatpak, systemd services you enabled, files in your home folder, `/usr/local`, GNOME
+hostprint reads one source at a time, and today it covers files in `/etc`, apt packages, snaps, systemd services
+and GNOME desktop settings. It does not see yet: Flatpak, files in your home folder, `/usr/local`, GNOME
 extensions installed by hand, apt repositories and keys. They are coming, one at a time.
 
 Within those sources, some things are counted rather than listed. Try `hostprint scan --all`.
+
+## Does it show which services are running?
+
+No, on purpose. hostprint reads how your services are set up on disk: which ones you turned on, turned off or masked,
+and the unit files you added. That is what a new machine needs to be like this one. Whether a service is running
+right now, or failed a minute ago, changes all the time and is not a change you made, so it is not stored. To see it,
+use `systemctl status` or `systemctl --failed`.
+
+hostprint also never runs `systemctl` and never asks systemd anything: it only reads files.
 
 ## I changed a setting, but it isn't under "Changed by you"
 

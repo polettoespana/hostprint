@@ -20,6 +20,7 @@ import (
 	"github.com/polettoespana/hostprint/internal/collect/dconf"
 	"github.com/polettoespana/hostprint/internal/collect/etc"
 	"github.com/polettoespana/hostprint/internal/collect/snap"
+	"github.com/polettoespana/hostprint/internal/collect/systemd"
 	"github.com/polettoespana/hostprint/internal/diff"
 	"github.com/polettoespana/hostprint/internal/dpkg"
 	"github.com/polettoespana/hostprint/internal/item"
@@ -208,7 +209,7 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 	host, _ := os.Hostname()
 	s := &snapshot.Snapshot{
 		Version: snapshot.Version, HostprintVersion: currentVersion(), RulesVersion: etc.RulesVersion,
-		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion, snap.Name: snap.RulesVersion},
+		RulesVersions: map[string]int{etc.Name: etc.RulesVersion, dconf.Name: dconf.RulesVersion, snap.Name: snap.RulesVersion, systemd.Name: systemd.RulesVersion},
 		Host:          host, CreatedAt: time.Now().UTC(),
 		InstallBoundary: snapshot.Boundary{Time: b.Time.UTC(), Source: b.Source, Origin: b.Origin},
 		Collectors:      map[string]snapshot.Collector{},
@@ -235,6 +236,9 @@ func scan(o scanOpts) (*snapshot.Snapshot, error) {
 	sr := collectSnap(o, b.Time)
 	s.Collectors[snap.Name] = snapshot.Collector{Available: sr.Available, Error: sr.Error}
 	s.Items = append(s.Items, sr.Items...)
+	yr := systemd.Collect(systemdOptions(o, b.Time))
+	s.Collectors[systemd.Name] = snapshot.Collector{Available: yr.Available, Error: yr.Error}
+	s.Items = append(s.Items, yr.Items...)
 	dr := collectDconf(o, s.CreatedAt)
 	s.Collectors[dconf.Name] = snapshot.Collector{Available: dr.Available, Error: dr.Error}
 	s.Items = append(s.Items, dr.Items...)
@@ -514,6 +518,8 @@ func printScan(out io.Writer, s *snapshot.Snapshot, all, firstDconf bool, notes 
 		}
 	}
 
+	printServices(out, s, bySource[systemd.Name], all)
+
 	fmt.Fprintln(out, "\n== Desktop settings (dconf) ==")
 	if c := s.Collectors[dconf.Name]; !c.Available {
 		fmt.Fprintf(out, "not available — %s\n", c.Error)
@@ -648,6 +654,19 @@ func line(it item.Item) string {
 		s := fmt.Sprintf("%s   %-10s %s", date, it.State, it.Path())
 		if len(sn) > 0 {
 			s += "  (" + strings.Join(sn, ", ") + ")"
+		}
+		return s
+	}
+	if it.Kind == systemd.KindFile {
+		return serviceFileLine(it)
+	}
+	if it.Kind == systemd.KindLink {
+		s := fmt.Sprintf("%s   %-10s %s", date, it.State, it.Path())
+		if t := strings.TrimPrefix(it.Value, "link:"); t != it.Value {
+			s += " → " + t
+		}
+		if n := linkNote(it); n != "" {
+			s += "  (" + n + ")"
 		}
 		return s
 	}
@@ -904,6 +923,10 @@ func cmdSince(args []string, out io.Writer) error {
 			events = append(events, sinceEvent{At: it.When, Source: snap.Name, Kind: "snap-installed", What: []string{it.Path()}})
 		}
 	}
+	yr := systemd.Collect(systemdOptions(o, b.Time))
+	if yr.Available {
+		events = append(events, serviceEvents(yr.Items, since)...)
+	}
 	dr := collectDconf(o, time.Now())
 	if dr.Available {
 		for _, it := range dr.Items {
@@ -962,6 +985,12 @@ func sinceLine(e sinceEvent) string {
 		s = "installed snap " + strings.Join(e.What, " ")
 	case "removed":
 		s = "removed " + strings.Join(e.What, " ")
+	case "service-on":
+		s = "turned on service " + strings.Join(e.What, " ")
+	case "service-masked":
+		s = "masked service " + strings.Join(e.What, " ")
+	case "unit-file":
+		s = "added unit file " + strings.Join(e.What, " ")
 	case "upgraded":
 		s = "upgraded " + plural(e.Count, "package")
 	case "removed-by-system":

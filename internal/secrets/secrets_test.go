@@ -29,6 +29,8 @@ func TestByContent(t *testing.T) {
 		"-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
 		"password=hunter2", "PASSWORD = x", `password: "x"`, "psk=abcdef", `"client_secret": "x"`,
 		"key AKIAABCDEFGHIJKLMNOP", "-o Acquire::http::Proxy=http://user:pw@host:3128", "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789AB",
+		"ExecStart=/usr/bin/cloudflared tunnel run --token eyJhIjoiYiJ9", "ExecStart=/x --api-key=abc",
+		"ExecStart=/x --client-secret abc123", "ExecStart=/x --auth-key tskey-abc",
 		"sk_live_" + "abcdefghijklmnopqrstuvwx", "sbp_" + "0123456789abcdef0123456789abcdef01234567",
 	}
 	no := []string{
@@ -36,6 +38,8 @@ func TestByContent(t *testing.T) {
 		"127.0.0.1 localhost\n::1 ip6-localhost\n",
 		"[Unit]\nDescription=Example\nAfter=network.target\n",
 		"# password hashing is configured elsewhere\n",
+		"ExecStart=/usr/bin/example-sync --interval 60 --verbose\n",
+		"ExecStart=/usr/bin/example --no-password-prompt\n",
 	}
 	for _, s := range yes {
 		if !ByContent([]byte(s)) {
