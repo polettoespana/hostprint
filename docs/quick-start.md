@@ -30,19 +30,18 @@ Download `hostprint_linux_amd64.tar.gz` (or `hostprint_linux_arm64.tar.gz`) and 
 [release page](https://github.com/polettoespana/hostprint/releases/latest), then:
 
 ```sh
-sha256sum --ignore-missing -c checksums.txt
-tar -xzf hostprint_linux_amd64.tar.gz hostprint
-mkdir -p ~/.local/bin && mv hostprint ~/.local/bin/
+sha256sum --ignore-missing -c checksums.txt && tar -xzf hostprint_linux_amd64.tar.gz hostprint && mkdir -p ~/.local/bin && mv hostprint ~/.local/bin/
 ```
+
+The `&&` stops at the first failure: if the checksum does not match, nothing is installed. On arm64, write `arm64`
+instead of `amd64`.
 
 ### From source
 
 You need [Go](https://go.dev/dl/) 1.27.4 or later (on Ubuntu: `sudo snap install go --classic`) and git.
 
 ```sh
-git clone https://github.com/polettoespana/hostprint.git
-cd hostprint
-go build -o hostprint ./cmd/hostprint
+git clone https://github.com/polettoespana/hostprint.git && cd hostprint && go build -o hostprint ./cmd/hostprint
 ```
 
 Then copy `hostprint` wherever you like, for example `~/.local/bin/`. Check that it works:
@@ -101,6 +100,9 @@ ends with "see the note below" and the note follows the lines.
 
 ```sh
 hostprint show
+```
+
+```sh
 hostprint show apt
 ```
 

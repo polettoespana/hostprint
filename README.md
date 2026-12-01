@@ -53,9 +53,7 @@ Or download `hostprint_linux_amd64.tar.gz` (or `_arm64`) from the release page, 
 later):
 
 ```sh
-git clone https://github.com/polettoespana/hostprint.git
-cd hostprint
-go build -o hostprint ./cmd/hostprint
+git clone https://github.com/polettoespana/hostprint.git && cd hostprint && go build -o hostprint ./cmd/hostprint
 ```
 
 ## Try it
